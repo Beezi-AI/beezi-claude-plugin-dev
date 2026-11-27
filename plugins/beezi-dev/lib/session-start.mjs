@@ -35,8 +35,6 @@ import {
 } from './tracking.mjs';
 import { workspacesAt } from './history-trigger.mjs';
 import { BillingSource, hasCustomGateway } from './billing.mjs';
-import { statuslineCaptureDetached as _statuslineCaptureDetached } from './statusline-install.mjs';
-import { takeDesktopUsageCheckNotice as _takeDesktopUsageCheckNotice } from './usage-check.mjs';
 import {
   readBillingConfig as _readBillingConfig,
   writeBillingConfig as _writeBillingConfig,
@@ -224,10 +222,6 @@ export async function runSessionStart(input, deps = {}) {
   const writeBillingConfig = deps.writeBillingConfig == null ? _writeBillingConfig : deps.writeBillingConfig;
   const isStale = deps.isStale == null ? _isStale : deps.isStale;
   const recordWhoamiImpl = deps.recordWhoamiImpl == null ? recordWhoami : deps.recordWhoamiImpl;
-  const statuslineCaptureDetached =
-    deps.statuslineCaptureDetached == null ? _statuslineCaptureDetached : deps.statuslineCaptureDetached;
-  const takeDesktopUsageCheckNotice =
-    deps.takeDesktopUsageCheckNotice == null ? _takeDesktopUsageCheckNotice : deps.takeDesktopUsageCheckNotice;
 
   // The plugin's own version check. Started BEFORE the credential store is touched (getAccessToken
   // may spawn `security` / `secret-tool` / PowerShell) and awaited only at the return points, so its
@@ -576,19 +570,6 @@ ${nudge}` : nudge;
     }
 
     }));
-
-    // The status-line wrapper is the only source of LIVE plan-usage readings, and it is a
-    // settings.json entry anything can overwrite. Silence here would read as "still tracking".
-    let detached = false;
-    try { detached = statuslineCaptureDetached(); } catch { /* best-effort */ }
-    if (detached) {
-      const nudge = 'Beezi: your status line no longer runs Beezi’s wrapper, so live plan-usage capture is off. Turn it back on with /beezi:settings statusline on.';
-      message = message ? `${message}\n${nudge}` : nudge;
-    }
-
-    let usageCheckNotice = null;
-    try { usageCheckNotice = takeDesktopUsageCheckNotice({ env: oauthEnv }); } catch { /* best-effort */ }
-    if (usageCheckNotice) message = message ? `${message}\n${usageCheckNotice}` : usageCheckNotice;
   }
 
   // Tracking-policy messages: tell a dark workspace it is dark, and point an audit workspace at

@@ -1,66 +1,29 @@
-import fs from 'fs';
-import os from 'os';
-import { configCandidates } from './claude-account.mjs';
-import { readJson, writeJsonSecure } from './fs-store.mjs';
-import { usagePingStateFile, usageSnapshotStateFile } from './paths.mjs';
+import { configFolderKey, readClaudeAccount as _readClaudeAccount } from './claude-account.mjs';
+import { claimUsageSlot, recordUsageOutcome, usageSlotOpen } from './usage-throttle.mjs';
+import { normalizeUsageResponse, saveUsageUtilization as _saveUsageUtilization, UsageOutcome } from './usage-utilization.mjs';
 
-// Standalone capture of the subscription-limit cache, decoupled from runCheckpoint.
-//
-// Why it exists: the snapshot post used to ride only inside runCheckpoint, which runs at turn end,
-// session end, and git Bash commands. Claude Code refreshes `cachedUsageUtilization` on its own
-// schedule, so any refresh landing mid-turn — during a long agent run, or between a compaction and
-// the next Stop — was simply never observed. Missed observations bias the exhausted-window counts
-// DOWNWARD, which is the wrong direction for a check that recommends buying a bigger plan.
-//
-// This does NOT make the data fresher. Freshness is capped by Claude Code's own refresh schedule;
-// we only widen how many of its distinct refreshes we actually see.
-//
-// Cost discipline: this runs on every prompt. `~/.claude.json` is routinely megabytes, so parsing
-// it per prompt is not acceptable. The mtime gate below turns the common case into a single stat()
-// — no parse, no token load, no network.
+// Attempts that end without a reading for a reason the portal should hear about.
+const FAILED_OUTCOMES = Object.freeze([
+  UsageOutcome.STALE_TOKEN,
+  UsageOutcome.MISSING_SCOPE,
+  UsageOutcome.RATE_LIMITED,
+  UsageOutcome.UNAVAILABLE,
+  UsageOutcome.NO_CLAUDE_TOKEN,
+  UsageOutcome.NO_DATA,
+  UsageOutcome.LOCAL_ERROR,
+]);
 
-function newestConfigMtimeMs(env, homedir, statFn) {
-  let newest = 0;
-  for (const p of configCandidates(env, homedir)) {
-    try {
-      const { mtimeMs } = statFn(p);
-      if (mtimeMs > newest) newest = mtimeMs;
-    } catch {
-      /* absent candidate — the next one may exist */
-    }
-  }
-  return newest;
-}
-
-// Best-effort by construction: every failure path returns a reason and never throws, so a hook
-// wrapping this can never delay or break a turn.
+// Reads plan usage from Anthropic at most once per slot per Claude config folder, saves it as
+// Beezi's last reading and outboxes it for the upload worker. Best-effort by construction: every
+// stop returns a reason and never throws, so a hook wrapping this can never delay or break a turn.
 export async function pingUsageSnapshot(deps = {}) {
-  const statFn = deps.statSync == null ? ((p) => fs.statSync(p)) : deps.statSync;
   const env = deps.env == null ? process.env : deps.env;
-  const homedir = deps.homedir == null ? os.homedir() : deps.homedir;
+  const now = deps.now == null ? () => new Date() : deps.now;
+  const configKey = configFolderKey(env);
+  if (!usageSlotOpen(configKey, { now })) return { reported: false, reason: 'throttled' };
+  const record = (outcome, retryAfterMs, claimed) => recordUsageOutcome(configKey, outcome, { now, retryAfterMs, claimed });
 
-  const mtimeMs = newestConfigMtimeMs(env, homedir, statFn);
-  if (mtimeMs === 0) return { reported: false, reason: 'no-config' };
-
-  // Machine-level: the config file is one file, so the mtime gate is asked once, not per account.
-  const stateFile = usagePingStateFile();
-  const storedState = readJson(stateFile);
-  const state = storedState == null ? {} : storedState;
-  // The file has not been touched since we last looked, so the cache inside it cannot have moved.
-  if (state.lastSeenConfigMtimeMs === mtimeMs) {
-    return { reported: false, reason: 'unchanged' };
-  }
-
-  // The file moved — but `~/.claude.json` is rewritten for many reasons that have nothing to do
-  // with usage, so record the mtime first and let the (account, fetchedAt) marker decide whether
-  // anything is actually worth sending.
-  try {
-    writeJsonSecure(stateFile, { version: 1, lastSeenConfigMtimeMs: mtimeMs });
-  } catch {
-    /* best-effort: a failed marker write only costs one redundant check next time */
-  }
-
-  // Heavy imports stay off the fast path — reached only when the config file actually changed.
+  // Heavy imports stay off the fast path — reached only when the slot is open.
   const sessionsModule = await import('./sessions.mjs');
   const { listAccounts: _listAccounts, AccountStatus } = await import('./accounts.mjs');
   const { allowsLiveFor, readTrackingState } = await import('./tracking.mjs');
@@ -68,13 +31,14 @@ export async function pingUsageSnapshot(deps = {}) {
   const listAccounts = deps.listAccounts == null ? _listAccounts : deps.listAccounts;
 
   // Every gate runs on the account rows, which hold no token, and the hook never reads a
-  // credential at all (a read costs a PowerShell start on Windows): what survives the gates is
+  // Beezi credential at all (a read costs a PowerShell start on Windows): what survives the gates is
   // written to the outbox as a snapshot item, and the upload worker posts it with the token it
   // reads once per run.
   let rows = [];
   try {
     rows = await listAccounts();
   } catch {
+    record(UsageOutcome.NOT_LINKED);
     return { reported: false, reason: 'no-token' };
   }
   // Rows become recipients only through accountRecipient: a row's own tenantId is the web-side
@@ -82,7 +46,10 @@ export async function pingUsageSnapshot(deps = {}) {
   const accounts = (rows || [])
     .filter((row) => row != null && row.status === AccountStatus.LINKED)
     .map(sessionsModule.accountRecipient);
-  if (accounts.length === 0) return { reported: false, reason: 'no-token' };
+  if (accounts.length === 0) {
+    record(UsageOutcome.NOT_LINKED);
+    return { reported: false, reason: 'no-token' };
+  }
 
   // Stamped from the hook's session; the env id covers a caller that does not pass one.
   const sessionId = deps.sessionId == null ? env.CLAUDE_CODE_SESSION_ID : deps.sessionId;
@@ -100,23 +67,17 @@ export async function pingUsageSnapshot(deps = {}) {
   targets = targets.filter((s) => allowsLiveFor(s, readTrackingState(s.key)));
   if (targets.length === 0) return { reported: false, reason: 'tracking-disabled' };
 
-  // The sample is the usage reading as seen now: the worker posts each stored sample as it was,
-  // so refreshes between this ping and the send are not collapsed into one.
-  const { readUsageUtilization: _readUsageUtilization } = await import('./usage-utilization.mjs');
-  const readUsageUtilization = deps.readUsageUtilization == null ? _readUsageUtilization : deps.readUsageUtilization;
-  let sample = null;
-  try { sample = readUsageUtilization(); } catch { sample = null; }
-  if (!sample) return { reported: false, reason: 'no-utilization' };
-
-  // The marker maybePostUsageSnapshot advances on a confirmed send. A config rewrite that did not
-  // move the reading must not wake the worker (and its credential read) for a sample every target
-  // already sent, so those targets are dropped here, as the post would skip them there.
-  const unsent = targets.filter((s) => !sampleAlreadySent(readJson(usageSnapshotStateFile(s.key)), s.tenantId, sample));
-  if (unsent.length === 0) return { reported: false, reason: 'already-sent' };
+  if (!claimUsageSlot(configKey, { now })) return { reported: false, reason: 'throttled' };
+  let fetched;
+  try { fetched = await fetchReading(env, now, deps); } catch (error) { fetched = { outcome: UsageOutcome.LOCAL_ERROR, error }; }
+  record(fetched.outcome, fetched.retryAfterMs, true);
+  if (FAILED_OUTCOMES.includes(fetched.outcome)) await reportFailure(fetched, deps);
+  if (fetched.outcome !== UsageOutcome.RECORDED) return { reported: false, reason: fetched.outcome };
+  const sample = fetched.reading;
 
   // One snapshot item per account, with that account's surviving target workspaces.
   const clonesByKey = new Map();
-  for (const s of unsent) {
+  for (const s of targets) {
     if (!clonesByKey.has(s.key)) clonesByKey.set(s.key, []);
     clonesByKey.get(s.key).push(s);
   }
@@ -140,10 +101,94 @@ export async function pingUsageSnapshot(deps = {}) {
   return { reported: false, reason: 'outboxed', outboxed, spawn };
 }
 
-// Same rule as maybePostUsageSnapshot's marker: per workspace when the target has one.
-function sampleAlreadySent(state, tenantId, sample) {
-  if (state == null) return false;
-  const byTenant = state.lastSentByTenant == null ? {} : state.lastSentByTenant;
-  const marker = tenantId == null ? state.lastSent : byTenant[tenantId];
-  return marker != null && marker.accountUuid === sample.accountUuid && marker.fetchedAtMs === sample.fetchedAtMs;
+// accountUuid, else email; two reads that name neither count as the same account.
+const accountId = (account) => (account == null ? null : account.accountUuid || account.email || null);
+
+const orNull = (value) => (value == null ? null : value);
+
+// A custom OAuth endpoint signs the session in somewhere other than claude.ai: billed elsewhere.
+const hasCustomOauthUrl = (env) => typeof env.CLAUDE_CODE_CUSTOM_OAUTH_URL === 'string' && env.CLAUDE_CODE_CUSTOM_OAUTH_URL !== '';
+
+// A usage_fetch_failed diagnostic: the outcome as errorCode, never a message. Never throws.
+async function reportFailure(fetched, deps) {
+  try {
+    const { DIAGNOSTIC_CODES, DIAGNOSTIC_SOURCES } = await import('./telemetry-codes.mjs');
+    const recordIssue = deps.recordIssue == null ? (await import('./telemetry.mjs')).recordIssue : deps.recordIssue;
+    recordIssue({
+      code: DIAGNOSTIC_CODES.USAGE_FETCH_FAILED,
+      source: DIAGNOSTIC_SOURCES.USAGE_PING,
+      httpStatus: fetched.status,
+      error: fetched.error == null ? Object.assign(new Error(), { code: fetched.outcome }) : fetched.error,
+    });
+  } catch { /* best-effort: a lost diagnostic never breaks the turn */ }
+}
+
+// billing-capture's sameIdentityValue rule: case- and padding-tolerant, and an organization either
+// side leaves unstated is never a different one.
+function orgsDiffer(a, b) {
+  if (a == null || b == null) return false;
+  const x = String(a).trim().toLowerCase();
+  const y = String(b).trim().toLowerCase();
+  return x !== '' && y !== '' && x !== y;
+}
+
+// The own-folder account and plan the reading was taken under; billing.json's plan only when it
+// names that same account and organization. -> Reading.identity
+function readingIdentity(account, billing, normalizePlan) {
+  if (account == null) return null;
+  const billingIsAccount = billing != null && billing.accountUuid != null
+    && billing.accountUuid === account.accountUuid
+    && !orgsDiffer(billing.organizationUuid, account.organizationUuid);
+  const plan = billingIsAccount
+    ? { subscriptionType: orNull(billing.subscriptionType), rateLimitTier: orNull(billing.rateLimitTier), subscriptionPlan: orNull(billing.plan) }
+    : {
+      subscriptionType: account.subscriptionType,
+      rateLimitTier: account.rateLimitTier,
+      subscriptionPlan: normalizePlan(account.subscriptionType, account.rateLimitTier),
+    };
+  return {
+    email: account.email,
+    organizationUuid: account.organizationUuid,
+    organizationName: account.organizationName,
+    ...plan,
+  };
+}
+
+// Steps 5–8 of one attempt: billing, setup token, the call, the reading. -> { outcome, status?, retryAfterMs?, reading? }
+async function fetchReading(env, now, deps) {
+  const billingConfigModule = await import('./billing-config.mjs');
+  const { BillingSource, hasCustomGateway, normalizePlan } = await import('./billing.mjs');
+  const { oauthTokenEnvWithOsProbe } = await import('./claude-settings-env.mjs');
+  const { hasOauthTokenIdentity } = await import('./oauth-identity.mjs');
+  const { recordOwnsIdentity } = await import('./identity-stamp.mjs');
+  const readBillingConfig = deps.readBillingConfig == null ? billingConfigModule.readBillingConfig : deps.readBillingConfig;
+  const resolveSource = deps.resolveSource == null ? billingConfigModule.resolveSource : deps.resolveSource;
+  const osProbeEnv = deps.osProbeEnv == null ? oauthTokenEnvWithOsProbe : deps.osProbeEnv;
+  const readClaudeAccount = deps.readClaudeAccount == null ? _readClaudeAccount : deps.readClaudeAccount;
+  const saveUsageUtilization = deps.saveUsageUtilization == null ? _saveUsageUtilization : deps.saveUsageUtilization;
+  const usageApi = await import('./claude-usage-api.mjs');
+  const fetchClaudeUsage = deps.fetchClaudeUsage == null ? usageApi.fetchClaudeUsage : deps.fetchClaudeUsage;
+
+  const nowMs = now().getTime();
+  const probeEnv = osProbeEnv(env);
+  let billingConfig = null;
+  try { billingConfig = readBillingConfig(); } catch { billingConfig = null; }
+  const source = resolveSource(billingConfig, probeEnv, { readClaudeAccount, now: nowMs });
+  const billsSubscription = source === BillingSource.SUBSCRIPTION || source === BillingSource.UNKNOWN;
+  if (!billsSubscription || hasCustomGateway(probeEnv) || hasCustomOauthUrl(probeEnv)) return { outcome: UsageOutcome.NOT_SUBSCRIPTION };
+  if (hasOauthTokenIdentity(probeEnv) || recordOwnsIdentity(billingConfig)) return { outcome: UsageOutcome.SETUP_TOKEN };
+
+  // The token comes from the session's own folder, so the account that stamps it does too.
+  const ownAccount = () => readClaudeAccount({ env, homedir: deps.homedir, ownFolderOnly: true });
+  const before = ownAccount();
+  let result;
+  try { result = await fetchClaudeUsage({ env, now }); } catch { result = { outcome: UsageOutcome.UNAVAILABLE }; }
+  if (result.outcome !== usageApi.FETCH_OK) return result;
+  if (accountId(before) !== accountId(ownAccount())) return { outcome: UsageOutcome.ACCOUNT_CHANGED };
+  const accountUuid = before == null ? null : before.accountUuid;
+  const identity = readingIdentity(before, billingConfig, normalizePlan);
+  const reading = normalizeUsageResponse(result.body, { accountUuid, fetchedAtMs: nowMs, identity });
+  if (reading == null) return { outcome: UsageOutcome.NO_DATA, status: result.status };
+  saveUsageUtilization(reading, { env });
+  return { outcome: UsageOutcome.RECORDED, reading };
 }

@@ -1,5 +1,19 @@
 # Beezi plugin release notes
 
+## 0.46.11 (2026-11-27) — Plan usage straight from Anthropic
+
+### Improved
+- **Plan usage from one direct request** — Plan usage no longer needs the status line. Beezi now asks Anthropic for it directly, with one request at most every 15 minutes per Claude sign-in, for each installed Beezi plugin, while you work. It reads the sign-in wherever Claude Code keeps it in the keychain or `.credentials.json`. There is no setup step.
+- **More detail in each usage row** — rows now include your weekly limit for each model and any extra-usage spend.
+- **What is read and where it goes** — Beezi never stores your Claude sign-in token, never sends it to Beezi and never changes or refreshes it. It reads the token already on your machine and sends it only to Anthropic's usage endpoint.
+- **Each reading keeps its own account** — a reading is saved with the Claude account it was read for and goes to Beezi under that identity. Its plan comes from Beezi's plan record only when that record names the same Claude account and organization; otherwise from that sign-in's own `.claude.json`. Nothing from another sign-in on the machine is added.
+- **A failed check shows up in crash reports** — with crash reports on, a plan-usage check that ends without a reading because of Anthropic's usage endpoint or the Claude sign-in token records one event. It names the outcome, such as `missing-scope`, and the HTTP status. A local error records the error's type name instead. A skipped check, or one that stops because the account changed, records nothing. The event holds no email, organization, plan or token. With account correlation on, it carries the installation ID like every report, which links it to your Beezi account.
+- **The `usage-check` setting is gone** — so is the small paid request it made.
+- **The status line records nothing** — it only draws your status line, Beezi's default line or the badge.
+- **Setup-token sessions** — sessions that run on a setup token or an API key, sessions with `CLAUDE_CODE_CUSTOM_OAUTH_URL` set (for example FedStart), and machines whose plan record belongs to a setup key take no reading.
+
+### Fixed
+- **Old queued readings** — readings left queued by 0.46.8 that carry only an account id are dropped at upgrade instead of sent.
 ## 0.46.10 (2026-11-26) — "De-identified data" wording
 
 ### Improved

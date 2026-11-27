@@ -47,7 +47,7 @@ function installationIdOrNull() {
   try { return currentInstallationId(); } catch { return null; }
 }
 
-function pluginVersion() {
+export function pluginVersion() {
   const pkg = readJson(path.join(PLUGIN_ROOT, 'package.json'));
   return pkg == null || typeof pkg.version !== 'string' ? 'unknown' : pkg.version;
 }

@@ -27,7 +27,7 @@
 //   - Rotating the token mints a new credential and therefore a new account row. Only a later
 //     check-in that reports a real accountUuid alongside the same fingerprint merges them.
 //   - A user who belongs to several vendor accounts gets the most recently active one. There is no
-//     client-side signal that could do better: the usage cache's own accountUuid comes from the
+//     client-side signal that could do better: a usage reading's own accountUuid comes from the
 //     same stale file.
 //
 // SERVER FLOOR: this requires the API's Case C, the credential-anchored account

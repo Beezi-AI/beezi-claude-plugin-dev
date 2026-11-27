@@ -278,10 +278,14 @@ export function usageSnapshotStateFile(key) {
   return path.join(accountDir(key), 'usage-snapshot.json');
 }
 
-// Machine-level mtime gate for usage-ping: the Claude config it watches is one per machine, so
-// every account's ping shares this one reading rather than re-probing the OS per account.
-export function usagePingStateFile() {
-  return path.join(beeziHome(), 'usage-ping.json');
+// Beezi's last plan-usage reading for one Claude config folder (see configFolderKey).
+export function usageReadingFile(configKey) {
+  return path.join(beeziHome(), `usage-reading-${configKey}.json`);
+}
+
+// The usage call's throttle and last outcome for one Claude config folder.
+export function usageFetchStateFile(configKey) {
+  return path.join(stateDir(), `usage-fetch-${configKey}.json`);
 }
 
 // The background uploader's run record: { version, state, pid, startedAt, lastRunAt, retryAfterAt,
@@ -289,13 +293,6 @@ export function usagePingStateFile() {
 // and pruneStale() must never sweep it, or a stalled run's retry backoff would vanish with it.
 export function uploadWorkerFile() {
   return path.join(beeziHome(), 'upload-worker.json');
-}
-
-// Rate-limit observations captured by the status line, awaiting the next drain. Separate from
-// usage-snapshot.json because the status line writes it on render and must never contend with
-// the reporting path's own markers.
-export function statuslineUsageFile() {
-  return path.join(beeziHome(), 'statusline-usage.json');
 }
 
 // Pending diagnostic events awaiting the next drain. Under beeziHome() so a variant never
@@ -317,26 +314,6 @@ export function statuslineBadgeFile() {
 
 export function cardSettingFile() {
   return path.join(beeziHome(), 'card.json');
-}
-
-// Whether the plan-usage check may run where the status line can't: { version, enabled }. Off until turned on.
-export function usageCheckFile() {
-  return path.join(beeziHome(), 'usage-check.json');
-}
-
-// The check's throttle and last outcome: { version, lastAttemptAt, consecutiveFailures, lastOutcome, ... }.
-export function usageCheckStateFile() {
-  return path.join(stateDir(), 'usage-check.json');
-}
-
-// Present once the desktop-app notice has been shown, so it shows once per machine.
-export function usageCheckNoticeFile() {
-  return path.join(beeziHome(), 'usage-check-notice.json');
-}
-
-// The probe's working directory, so its `claude -p` run never touches a project folder.
-export function usageCheckCwd() {
-  return path.join(beeziHome(), 'usage-check-cwd');
 }
 
 // The last rule or New folders change, so /beezi:settings undo can put it back.
