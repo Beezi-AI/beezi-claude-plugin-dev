@@ -316,6 +316,14 @@ export function cardSettingFile() {
   return path.join(beeziHome(), 'card.json');
 }
 
+export function debugSettingFile() {
+  return path.join(beeziHome(), 'debug.json');
+}
+
+export function debugLogFile() {
+  return path.join(beeziHome(), 'debug.log');
+}
+
 // The last rule or New folders change, so /beezi:settings undo can put it back.
 export function ruleUndoFile() {
   return path.join(beeziHome(), 'rule-undo.json');

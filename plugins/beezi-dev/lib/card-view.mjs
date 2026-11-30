@@ -1,4 +1,5 @@
 // What the startup card says, from the facts scripts/card.mjs prints. Pure: no $, no Node APIs.
+import { oneLine } from './one-line.mjs';
 
 // The Beezi mark in braille dots (2x4 per cell), traced from the portal's logo.svg.
 export const LOGO_LINES = ['⣠⣴⡾ ⣀⣄', '⢛⣩⣴⣾⠟⣋', '⠻⠛⠉⣴⡿⠟'];
@@ -115,4 +116,67 @@ export function uploadBar({ processed, total }) {
   const cells = `${' '.repeat(Math.floor((BAR_CELLS - percent.length) / 2))}${percent}`.padEnd(BAR_CELLS);
   const filled = Math.round(ratio * BAR_CELLS);
   return { filled: cells.slice(0, filled), rest: cells.slice(filled) };
+}
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const clockHm = (at) => {
+  const d = new Date(at);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+const known = (value) => (value == null ? '?' : value);
+// Mirrors PLAIN_VERSION in scripts/card.mjs: the manifest's latest is shown only when it is a plain version.
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+function urlPath(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+}
+
+function eventSummary(event) {
+  if (event.kind === 'hook') return event.outcome === 'crash' ? `crash: ${event.error}` : 'ok';
+  if (event.kind === 'request') return `${event.method} ${urlPath(event.url)} ${event.status != null ? event.status : event.error}`;
+  if (event.kind === 'error') return `${event.code} ${event.message}`;
+  if (event.kind === 'upload') return event.flushed != null ? `${event.outcome} · ${event.flushed} sent` : event.outcome;
+  if (event.kind === 'action') return `${event.action} ${event.ok ? 'ok' : 'failed'}`;
+  return String(event.kind);
+}
+
+// One debug.log event as `HH:MM:SS  source  <ms> ms  summary`, the ms part left out when the event has none.
+export function debugEventLine(event) {
+  const d = new Date(event.ts);
+  const time = `${clockHm(d)}:${pad2(d.getSeconds())}`;
+  const parts = [time, event.source || event.script];
+  if (event.ms != null) parts.push(`${event.ms} ms`);
+  parts.push(eventSummary(event));
+  return oneLine(parts.join('  '));
+}
+
+// The Debug screen's snapshot, one line per fact, from scripts/debug.mjs facts.
+export function debugSnapshotLines(snapshot) {
+  const lines = [`v${known(snapshot.version)} ${snapshot.build || 'prod'} · ${snapshot.apiBase} · ${snapshot.home}`];
+  for (const a of snapshot.accounts) {
+    lines.push(`Account ${known(a.key)} ${known(a.email)} · ${known(a.auth.state)}${a.auth.refreshing ? ' · refreshing' : ''} · ${known(a.tracking.mode)}`);
+  }
+  const up = snapshot.upload;
+  const last = up.lastRunAt == null ? 'never' : `${known(up.outcome)} ${clockHm(up.lastRunAt)}`;
+  lines.push(`Upload  ${known(up.state)} · last ${last} · waiting ${up.waiting}${up.held > 0 ? ` · held ${up.held}` : ''}${up.retryAfterAt != null ? ` · retry after ${clockHm(up.retryAfterAt)}` : ''}`);
+  const update = snapshot.update;
+  const latest = PLAIN_VERSION.test(update.latest) ? update.latest : '?';
+  lines.push(`Update  checked ${update.checkedAt == null ? 'never' : clockHm(update.checkedAt)} · latest ${latest}`);
+  const plan = snapshot.plan;
+  lines.push(plan == null
+    ? 'Plan    no reading'
+    : `Plan    5 h ${known(plan.fiveHourPct)} % · week ${known(plan.sevenDayPct)} % · ${clockHm(plan.at)}`);
+  lines.push(`Log     ${Math.ceil(snapshot.log.bytes / 1024)} KB`);
+  return lines.map(oneLine);
+}
+
+// Where this folder's sessions go for each account, from the card's own facts, as `Route   <target> · <reason>`.
+export function debugRouteLines(accounts) {
+  return accounts
+    .filter((a) => a.route.target != null)
+    .map((a) => oneLine(`Route   ${[a.route.target, a.route.reason].filter((part) => part != null).join(' · ')}`));
 }

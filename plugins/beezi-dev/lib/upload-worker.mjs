@@ -5,6 +5,7 @@ import { accountsRoot, uploadWorkerFile } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 import { acquireOwnedLock } from './single-instance-lock.mjs';
 import { AUTH_STATES } from './auth-state.mjs';
+import { logDebug as _logDebug } from './debug-log.mjs';
 
 // The background uploader: one process per Beezi home drains every linked account's queue under
 // the owned lock `upload` (<home>/upload.lock), so hooks only enqueue and hand off.
@@ -146,10 +147,16 @@ export async function runUploadWorker(deps = {}) {
   const setIntervalImpl = deps.setIntervalImpl == null ? setInterval : deps.setIntervalImpl;
   const clearIntervalImpl = deps.clearIntervalImpl == null ? clearInterval : deps.clearIntervalImpl;
   const postableFiles = deps.postableFiles == null ? postableQueueFiles : deps.postableFiles;
+  const logDebug = deps.logDebug == null ? _logDebug : deps.logDebug;
+  // `logged` adds what only the log carries: the retryAfterAt the run's last status write set.
+  const done = (result, logged) => {
+    logDebug({ kind: 'upload', ...result, ...logged });
+    return result;
+  };
 
   let lock = acquireLock(UPLOAD_LOCK);
   // Another worker (or /beezi:sync) is sending. Its status is the truth; do not touch it.
-  if (lock == null) return { outcome: 'busy', passes: 0, flushed: 0 };
+  if (lock == null) return done({ outcome: 'busy', passes: 0, flushed: 0 });
   onLock(lock);
 
   // Below-normal priority so a long drain never competes with the user's editor or build.
@@ -160,6 +167,7 @@ export async function runUploadWorker(deps = {}) {
   let flushed = 0;
   let progressTotal = 0;
   let outcome = null;
+  let retryAfterAt = null;
   // Once per run, across the re-acquire rounds below.
   let bindingTried = false;
   // Batches unless a fallback in an earlier run marked the server as one without the batch route.
@@ -279,7 +287,9 @@ export async function runUploadWorker(deps = {}) {
     } finally {
       if (heartbeat != null) { try { clearIntervalImpl(heartbeat); } catch { /* best-effort */ } }
       try { lock.release(); } catch { /* best-effort: a leaked lock self-heals after LOCK_STALE_MS */ }
-      writeUploadStatus(workerExitStatus(roundOutcome == null ? 'crash' : roundOutcome, now()));
+      const status = workerExitStatus(roundOutcome == null ? 'crash' : roundOutcome, now());
+      retryAfterAt = status.retryAfterAt;
+      writeUploadStatus(status);
     }
     outcome = roundOutcome;
 
@@ -294,5 +304,5 @@ export async function runUploadWorker(deps = {}) {
     lock = next;
     onLock(lock);
   }
-  return { outcome, passes, flushed };
+  return done({ outcome, passes, flushed }, { retryAfterAt });
 }

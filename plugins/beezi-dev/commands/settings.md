@@ -43,6 +43,7 @@ script to read settings. The commands below only change settings or refresh the 
 | `card on`/`off`                                 | nothing: go to Crash reports & status line                 |
 | `refresh`                                       | nothing: go to Refresh my Claude plan                      |
 | `undo`                                          | nothing: run `node ${CLAUDE_PLUGIN_ROOT}/scripts/workspace.mjs undo` and write its first line verbatim; stop |
+| any other `<word> on`/`off` (`<word>` is lowercase letters only) | nothing: run `node ${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs set <word>=<on or off>` and write its output verbatim; stop |
 | nothing, or anything else                       | `node ${CLAUDE_PLUGIN_ROOT}/scripts/settings.mjs`             |
 
 Its output is blocks, each from a `<name …>` line to its `</name>` line:
@@ -86,6 +87,7 @@ Otherwise, by the first word of the arguments:
 - `undo` → the read table's `undo` row (already done there).
 - `telemetry`, `statusline` or `card` → Crash reports & status line, with the rest of the
   arguments.
+- any other `<word> on`/`off` → the read table's row (already done there).
 - Nothing, or anything else → ask (single-select, with previews: each option's `preview` = the
   lines of its section's `<preview section="<label>">` block) "What do you want to change?" with
   one option per `<labels>` line, in its order and with exactly its text. The n-th `<labels>` line

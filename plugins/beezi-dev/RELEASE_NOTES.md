@@ -1,5 +1,10 @@
 # Beezi plugin release notes
 
+## 0.46.12 (2026-11-27) — Update notice during a session
+
+### Improved
+- **New versions show up mid-session** — the Beezi card checks for a newer plugin at most once an hour while you work, not only when a session starts, so a release appears without opening a new session.
+
 ## 0.46.11 (2026-11-27) — Plan usage straight from Anthropic
 
 ### Improved

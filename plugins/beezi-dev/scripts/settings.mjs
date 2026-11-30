@@ -11,6 +11,7 @@ import { isLiveTrackingAllowed, readTrackingState } from '../lib/tracking.mjs';
 import { claudePlan, crashMode } from '../lib/machine-settings.mjs';
 import { badgeEnabled, setBadgeEnabled } from '../lib/statusline-badge.mjs';
 import { cardEnabled, setCardEnabled } from '../lib/card-setting.mjs';
+import { setDebugEnabled } from '../lib/debug-setting.mjs';
 import { installStatusline, statuslineInstalled, uninstallStatusline } from '../lib/statusline-install.mjs';
 import { UserError, friendlyMessage } from '../lib/friendly-error.mjs';
 import { isEntryScript } from '../lib/entry-script.mjs';
@@ -27,7 +28,7 @@ const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const USAGE = 'Usage: settings.mjs [rules | new-folders | account | privacy | all | keys]'
   + ' | refresh [--account <ref>] | set [crash=<correlate|on|off|anonymous>] [statusline=<on|off>] [badge=<on|off>] [card=<on|off>]';
 const CRASH_MODES = ['correlate', 'on', 'off', 'anonymous'];
-const SET_NAMES = ['crash', 'statusline', 'badge', 'card'];
+const SET_NAMES = ['crash', 'statusline', 'badge', 'card', 'debug'];
 // key-resolve statuses whose answer is the local capture (settings.md, Refresh Step 2).
 const CAPTURE_STATUSES = ['no_key', 'not_linked'];
 
@@ -433,7 +434,7 @@ function set(argv) {
   }
   if (Object.keys(wanted).length === 0) throw new UserError(USAGE);
   if (wanted.crash != null && CRASH_MODES.indexOf(wanted.crash) === -1) throw new UserError(USAGE);
-  for (const name of ['statusline', 'badge', 'card']) {
+  for (const name of ['statusline', 'badge', 'card', 'debug']) {
     if (wanted[name] != null && wanted[name] !== 'on' && wanted[name] !== 'off') throw new UserError(USAGE);
   }
   if (wanted.crash != null) console.log(setTelemetry(wanted.crash));
@@ -442,6 +443,13 @@ function set(argv) {
     console.log(wanted.card === 'on'
       ? '✓ Beezi card on: it shows above the prompt again.'
       : '✓ Beezi card off: the start message says where analytics go instead. Turn it back on with /beezi:settings card on.');
+  }
+  if (wanted.debug != null) {
+    setDebugEnabled(wanted.debug === 'on');
+    console.log(wanted.debug === 'on' ? '✓ Debug mode on. Open it from the Beezi card with 5.' : '✓ Debug mode off.');
+    if (wanted.debug === 'on' && !cardEnabled()) {
+      console.log('The Beezi card is off, so the Debug screen can\'t show. Turn it on with /beezi:settings card on.');
+    }
   }
   // The badge lives in the status line, so badge=on installs it first when it is not there.
   if (wanted.statusline != null || (wanted.badge === 'on' && !statuslineInstalled())) {
