@@ -577,7 +577,8 @@ async function checkpointBody(input, deps, options, gate) {
   //
   // Why the probing variant: Claude Code 2.1.251 deletes CLAUDE_CODE_OAUTH_TOKEN from every child
   // environment it builds, so a hook never inherits it however the user set it — process.env alone
-  // cannot answer here. The chain is process.env → user settings file → OS persistent environment.
+  // cannot answer here. The chain is process.env → user settings file → the claude process's
+  // launch env → OS persistent environment (registry / launchctl).
   //
   // WHAT THIS COSTS, HONESTLY. This is the PostToolUse-Bash hook: a FRESH PROCESS on every Bash
   // tool call. os-env-token's cache is per process, so it amortizes nothing across calls — the
@@ -588,8 +589,9 @@ async function checkpointBody(input, deps, options, gate) {
   //   token present in User scope, one `reg query` hit ......... 38ms median (34.8-46.0, n=8)
   //   no token set, two `reg query` misses, no PowerShell ............... ~56ms
   //   PowerShell fallback, only when reg cannot execute at all .......... ~261ms
-  // (the previous no-token behaviour, which always spawned PowerShell, was ~316ms). macOS is one
-  // ~10ms `launchctl getenv`; Linux has no OS-level persistent env store and spawns nothing at all.
+  // (the previous no-token behaviour, which always spawned PowerShell, was ~316ms). Windows has no
+  // claude-process tier. macOS reads the claude process with one `ps` (cached per process), then
+  // one ~10ms `launchctl getenv`; Linux reads /proc/<CLAUDE_PID>/environ once and spawns nothing.
   //
   // The 38ms is the figure to trust for this call site: it was taken at the ENTRYPOINT, spawning
   // `node scripts/checkpoint.mjs` end to end (822ms with the probe firing vs 783ms with a token
@@ -608,10 +610,13 @@ async function checkpointBody(input, deps, options, gate) {
   //
   // An INJECTED deps.env is trusted verbatim — it describes a machine under test, and a
   // developer's own settings file (or registry) must not leak into it.
-  // Only the probe seam is forwarded, never the whole deps bag: os-env-token turns its own cache
+  // Only the probe seams are forwarded, never the whole deps bag: os-env-token turns its own cache
   // off when it sees an injected env/platform/run, and checkpoint's deps carry neither meaning.
   const env = deps.env == null
-    ? oauthTokenEnvWithOsProbe(process.env, { osEnvOauthToken: deps.osEnvOauthToken })
+    ? oauthTokenEnvWithOsProbe(process.env, {
+      osEnvOauthToken: deps.osEnvOauthToken,
+      processEnvOauthToken: deps.processEnvOauthToken,
+    })
     : deps.env;
   const billingFields = resolveBilling(billingConfig, env);
 

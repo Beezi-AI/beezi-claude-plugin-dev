@@ -10,7 +10,10 @@ const USAGE_FAILURES_BEFORE_BACKOFF = 3;
 
 const LOCK_NAME = 'usage-fetch';
 const STATE_VERSION = 1;
-const LONG_BACKOFF_OUTCOMES = [UsageOutcome.MISSING_SCOPE, UsageOutcome.NO_CLAUDE_TOKEN];
+const LONG_BACKOFF_OUTCOMES = [UsageOutcome.MISSING_SCOPE, UsageOutcome.NO_CLAUDE_TOKEN, UsageOutcome.NO_CLI];
+// Failures that count toward the long backoff; a probe start or a local error keeps the count.
+const COUNTED_FAILURES = [UsageOutcome.UNAVAILABLE, UsageOutcome.NO_EVENT];
+const KEEPS_FAILURES = [UsageOutcome.LOCAL_ERROR, UsageOutcome.PROBE_STARTED];
 
 const nowOf = (deps) => (deps.now == null ? new Date() : deps.now());
 
@@ -67,13 +70,13 @@ function retryAfterWait(retryAfterMs) {
 function waitFor(outcome, failures, retryAfterMs) {
   if (outcome === UsageOutcome.RATE_LIMITED) return retryAfterWait(retryAfterMs);
   if (LONG_BACKOFF_OUTCOMES.includes(outcome)) return USAGE_LONG_BACKOFF_MS;
-  if (outcome === UsageOutcome.UNAVAILABLE && failures >= USAGE_FAILURES_BEFORE_BACKOFF) return USAGE_LONG_BACKOFF_MS;
+  if (COUNTED_FAILURES.includes(outcome) && failures >= USAGE_FAILURES_BEFORE_BACKOFF) return USAGE_LONG_BACKOFF_MS;
   return USAGE_SLOT_MS;
 }
 
 function failuresAfter(outcome, stored) {
-  if (outcome === UsageOutcome.UNAVAILABLE) return stored + 1;
-  if (outcome === UsageOutcome.LOCAL_ERROR) return stored;
+  if (COUNTED_FAILURES.includes(outcome)) return stored + 1;
+  if (KEEPS_FAILURES.includes(outcome)) return stored;
   return 0;
 }
 

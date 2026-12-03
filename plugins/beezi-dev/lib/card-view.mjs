@@ -124,6 +124,7 @@ const clockHm = (at) => {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 };
 const known = (value) => (value == null ? '?' : value);
+const TOKEN_SOURCES = { env: 'env', settings: 'settings.json', process: 'claude process', os: 'OS env' };
 // Mirrors PLAIN_VERSION in scripts/card.mjs: the manifest's latest is shown only when it is a plain version.
 const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
@@ -140,6 +141,7 @@ function eventSummary(event) {
   if (event.kind === 'request') return `${event.method} ${urlPath(event.url)} ${event.status != null ? event.status : event.error}`;
   if (event.kind === 'error') return `${event.code} ${event.message}`;
   if (event.kind === 'upload') return event.flushed != null ? `${event.outcome} · ${event.flushed} sent` : event.outcome;
+  if (event.kind === 'usage') return `usage ${event.outcome} · ${event.via}`;
   if (event.kind === 'action') return `${event.action} ${event.ok ? 'ok' : 'failed'}`;
   return String(event.kind);
 }
@@ -170,6 +172,16 @@ export function debugSnapshotLines(snapshot) {
   lines.push(plan == null
     ? 'Plan    no reading'
     : `Plan    5 h ${known(plan.fiveHourPct)} % · week ${known(plan.sevenDayPct)} % · ${clockHm(plan.at)}`);
+  const token = snapshot.token;
+  lines.push(token.source == null
+    ? `Token   none · reports by account · ${known(token.entrypoint)}`
+    : `Token   key …${token.last4} (${token.length}) from ${TOKEN_SOURCES[token.source]} · reports by key · ${known(token.entrypoint)}`);
+  const usage = snapshot.usage;
+  lines.push(usage == null
+    ? 'Usage   never checked'
+    : `Usage   ${known(usage.outcome)} · next ${clockHm(usage.nextAttemptAt)}${usage.failures > 0 ? ` · failures ${usage.failures}` : ''}`);
+  const probe = snapshot.probe;
+  if (probe != null) lines.push(`Probe   5 h ${known(probe.fiveHourPct)} % · week ${known(probe.sevenDayPct)} % · ${clockHm(probe.at)} · key …${known(probe.keyLast4)}`);
   lines.push(`Log     ${Math.ceil(snapshot.log.bytes / 1024)} KB`);
   return lines.map(oneLine);
 }

@@ -22,7 +22,7 @@ import { resolveKeyFingerprint, isKeyScoped } from './oauth-identity.mjs';
 // EXCEPT on a record that belongs to a setup key, where billing.json stays the source of truth and
 // its nulls stay answers. A machine authenticating with a setup token has a ~/.claude.json
 // describing whoever logged in interactively last, and the token can be invisible to every env
-// tier (exported from a shell profile), so the fingerprint branch below never fires. The RECORD
+// tier (a shell export on Windows), so the fingerprint branch below never fires. The RECORD
 // still knows: isKeyScoped (a stored fingerprint or an `oauth_key` anchor) or a plan the CLI
 // confirmed is a setup token's (planSource 'unresolved'). Treating a null billing field as
 // "unknown, go look at claude.json" there would reach for exactly the value that is wrong on

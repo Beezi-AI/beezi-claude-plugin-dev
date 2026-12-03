@@ -278,6 +278,16 @@ export function usageSnapshotStateFile(key) {
   return path.join(accountDir(key), 'usage-snapshot.json');
 }
 
+// The last setup-token probe reading for one Claude config folder, read only by the Debug screen.
+export function usageProbeReadingFile(configKey) {
+  return path.join(beeziHome(), `usage-probe-reading-${configKey}.json`);
+}
+
+// The empty working folder the setup-token usage probe runs `claude -p` in.
+export function usageProbeCwd() {
+  return path.join(beeziHome(), 'usage-probe-cwd');
+}
+
 // Beezi's last plan-usage reading for one Claude config folder (see configFolderKey).
 export function usageReadingFile(configKey) {
   return path.join(beeziHome(), `usage-reading-${configKey}.json`);

@@ -1,5 +1,13 @@
 # Beezi plugin release notes
 
+## 0.46.13 (2026-12-03) — Plan usage on a setup token
+
+### Improved
+- **Plan usage for setup-token sessions** — when Claude Code runs on a setup token (`CLAUDE_CODE_OAUTH_TOKEN`) in the terminal or VS Code, Beezi now reads that token's own plan usage. It runs one small background `claude -p` request with the token, at most every 15 minutes per Claude config folder, while you work. Beezi finds the token in Claude Code's own process environment, so a token exported in your shell profile counts too (macOS and Linux). The token goes only to that `claude` process, never on a command line, to disk or to Beezi.
+- **Sent under the key, not an account** — a setup-token reading carries only the key's fingerprint (its first 12 and last 4 characters and its length), never an email, organization or plan.
+- **A shell-exported setup token now identifies the machine** — on macOS and Linux, Beezi reads a token exported in your shell profile from Claude Code's process, so session reports and the account check-in name the key (its fingerprint only, never an email or account id), as a token in `settings.json` already did. Terminal setup keeps that token too, so it registers the machine the same way. On upgrade, such a machine's new sessions go to a new account named by the key; they are not merged into your existing account automatically, and an admin can link the two in the portal. After an in-session `/login`, sessions keep reporting under the key until you restart Claude Code.
+- **Desktop app always reads the stored sign-in** — the desktop app can't sign in with a setup token, so it now reads the stored Claude sign-in even when a setup token is detected or your plan record belongs to a setup key.
+
 ## 0.46.12 (2026-11-27) — Update notice during a session
 
 ### Improved

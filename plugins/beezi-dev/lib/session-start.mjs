@@ -311,17 +311,20 @@ export async function runSessionStart(input, deps = {}) {
 
   // ONE env for the whole hook. Claude Code 2.1.251 deletes CLAUDE_CODE_OAUTH_TOKEN from every
   // child environment it builds, so this hook never inherits a setup token however the user set
-  // it: the answer has to be recovered, from the user settings file and then from the OS-level
-  // persistent environment. That recovery can spawn, so it is done exactly once here and handed to
+  // it: the answer has to be recovered, from the user settings file, then the claude process's
+  // launch env, then the OS-level persistent environment. That recovery can spawn, so it is done exactly once here and handed to
   // every consumer below (billing reconcile, account check-in, key status) rather than letting each
   // one re-resolve it off its own default parameter — which would also let them disagree.
   //
   // Deliberately below the token guards, not at the very top: a machine that is not linked, or
   // whose link was rejected, has already returned by here and never pays for the probe.
-  // Only the probe seam is forwarded, never the whole deps bag — os-env-token disables its own
+  // Only the probe seams are forwarded, never the whole deps bag — os-env-token disables its own
   // per-process cache the moment it sees an injected env/platform/run.
   const oauthEnv = deps.env == null
-    ? oauthTokenEnvWithOsProbe(process.env, { osEnvOauthToken: deps.osEnvOauthToken })
+    ? oauthTokenEnvWithOsProbe(process.env, {
+      osEnvOauthToken: deps.osEnvOauthToken,
+      processEnvOauthToken: deps.processEnvOauthToken,
+    })
     : deps.env;
 
   const trackingByKey = new Map(sessions.map((s) => [s.key, readTrackingState(s.key)]));

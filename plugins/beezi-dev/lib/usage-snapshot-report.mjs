@@ -31,6 +31,9 @@ const IDENTITY_FIELDS = [
   ['subscription_type', 'subscriptionType'],
   ['rate_limit_tier', 'rateLimitTier'],
   ['subscription_plan', 'subscriptionPlan'],
+  ['oauth_key_prefix', 'oauthKeyPrefix'],
+  ['oauth_key_last4', 'oauthKeyLast4'],
+  ['oauth_key_length', 'oauthKeyLength'],
 ];
 
 // The account the reading was taken under, as stored on it; unknown fields are left out.

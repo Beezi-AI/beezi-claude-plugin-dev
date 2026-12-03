@@ -16,6 +16,9 @@ export const UsageOutcome = Object.freeze({
   NOT_SUBSCRIPTION: 'not-subscription',
   SETUP_TOKEN: 'setup-token',
   LOCAL_ERROR: 'local-error',
+  PROBE_STARTED: 'probe-started',
+  NO_CLI: 'no-cli',
+  NO_EVENT: 'no-event',
 });
 
 const READING_VERSION = 1;

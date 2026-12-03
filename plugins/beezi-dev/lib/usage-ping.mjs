@@ -1,3 +1,5 @@
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { configFolderKey, readClaudeAccount as _readClaudeAccount } from './claude-account.mjs';
 import { claimUsageSlot, recordUsageOutcome, usageSlotOpen } from './usage-throttle.mjs';
 import { normalizeUsageResponse, saveUsageUtilization as _saveUsageUtilization, UsageOutcome } from './usage-utilization.mjs';
@@ -11,19 +13,29 @@ const FAILED_OUTCOMES = Object.freeze([
   UsageOutcome.NO_CLAUDE_TOKEN,
   UsageOutcome.NO_DATA,
   UsageOutcome.LOCAL_ERROR,
+  UsageOutcome.NO_CLI,
+  UsageOutcome.NO_EVENT,
 ]);
 
+const DESKTOP_ENTRYPOINT = 'claude-desktop';
+// Surfaces that can run on a setup token; an unset entrypoint is an older CLI.
+const PROBE_ENTRYPOINTS = ['', 'cli', 'claude-vscode'];
+const PROBE_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'usage-probe.mjs');
+
 // Reads plan usage from Anthropic at most once per slot per Claude config folder, saves it as
-// Beezi's last reading and outboxes it for the upload worker. Best-effort by construction: every
-// stop returns a reason and never throws, so a hook wrapping this can never delay or break a turn.
+// Beezi's last reading (a setup-token probe reading is not saved) and outboxes it for the upload
+// worker. Best-effort by construction: every stop returns a reason and never throws, so a hook
+// wrapping this can never delay or break a turn.
+// deps.detachedProbe: the setup-token probe process, started after the hook already claimed the slot.
 export async function pingUsageSnapshot(deps = {}) {
   const env = deps.env == null ? process.env : deps.env;
   const now = deps.now == null ? () => new Date() : deps.now;
+  const detached = deps.detachedProbe === true;
   const configKey = configFolderKey(env);
-  if (!usageSlotOpen(configKey, { now })) return { reported: false, reason: 'throttled' };
+  if (!detached && !usageSlotOpen(configKey, { now })) return { reported: false, reason: 'throttled' };
   const record = (outcome, retryAfterMs, claimed) => recordUsageOutcome(configKey, outcome, { now, retryAfterMs, claimed });
 
-  // Heavy imports stay off the fast path — reached only when the slot is open.
+  // Heavy imports stay off the fast path — reached only when the slot is open or on the detached probe run.
   const sessionsModule = await import('./sessions.mjs');
   const { listAccounts: _listAccounts, AccountStatus } = await import('./accounts.mjs');
   const { allowsLiveFor, readTrackingState } = await import('./tracking.mjs');
@@ -67,10 +79,11 @@ export async function pingUsageSnapshot(deps = {}) {
   targets = targets.filter((s) => allowsLiveFor(s, readTrackingState(s.key)));
   if (targets.length === 0) return { reported: false, reason: 'tracking-disabled' };
 
-  if (!claimUsageSlot(configKey, { now })) return { reported: false, reason: 'throttled' };
+  if (!detached && !claimUsageSlot(configKey, { now })) return { reported: false, reason: 'throttled' };
   let fetched;
-  try { fetched = await fetchReading(env, now, deps); } catch (error) { fetched = { outcome: UsageOutcome.LOCAL_ERROR, error }; }
+  try { fetched = await fetchReading(env, now, deps, sessionId); } catch (error) { fetched = { outcome: UsageOutcome.LOCAL_ERROR, error }; }
   record(fetched.outcome, fetched.retryAfterMs, true);
+  await logUsage(fetched.outcome, detached, deps);
   if (FAILED_OUTCOMES.includes(fetched.outcome)) await reportFailure(fetched, deps);
   if (fetched.outcome !== UsageOutcome.RECORDED) return { reported: false, reason: fetched.outcome };
   const sample = fetched.reading;
@@ -108,6 +121,14 @@ const orNull = (value) => (value == null ? null : value);
 
 // A custom OAuth endpoint signs the session in somewhere other than claude.ai: billed elsewhere.
 const hasCustomOauthUrl = (env) => typeof env.CLAUDE_CODE_CUSTOM_OAUTH_URL === 'string' && env.CLAUDE_CODE_CUSTOM_OAUTH_URL !== '';
+
+// One debug.log event per attempt, when debug mode is on: the outcome and which process ran it.
+async function logUsage(outcome, detached, deps) {
+  try {
+    const logDebug = deps.logDebug == null ? (await import('./debug-log.mjs')).logDebug : deps.logDebug;
+    logDebug({ kind: 'usage', outcome, via: detached ? 'probe' : 'hook' });
+  } catch { /* logging only observes */ }
+}
 
 // A usage_fetch_failed diagnostic: the outcome as errorCode, never a message. Never throws.
 async function reportFailure(fetched, deps) {
@@ -154,8 +175,35 @@ function readingIdentity(account, billing, normalizePlan) {
   };
 }
 
+// The hook's side of a setup-token reading: start the probe process with only the session id.
+async function startProbe(sessionId, deps) {
+  const spawnDetached = deps.spawnDetached == null ? (await import('./background-spawn.mjs')).spawnDetached : deps.spawnDetached;
+  const started = spawnDetached(PROBE_SCRIPT, {}, sessionId == null ? [] : [sessionId]);
+  return { outcome: started ? UsageOutcome.PROBE_STARTED : UsageOutcome.LOCAL_ERROR };
+}
+
+// The probe process's side: one `claude -p` run on the token. The reading names the key by its
+// fingerprint only, and is outboxed without being saved as this folder's reading.
+async function probeReading(token, env, nowMs, deps) {
+  const probeModule = await import('./claude-usage-probe.mjs');
+  const { keyFingerprint } = await import('./oauth-identity.mjs');
+  const probeClaudeUsage = deps.probeClaudeUsage == null ? probeModule.probeClaudeUsage : deps.probeClaudeUsage;
+  const result = await probeClaudeUsage({ token, env });
+  if (result.outcome !== probeModule.PROBE_OK) return result;
+  const fingerprint = keyFingerprint(token);
+  const identity = { oauthKeyPrefix: fingerprint.prefix, oauthKeyLast4: fingerprint.last4, oauthKeyLength: fingerprint.length };
+  const reading = normalizeUsageResponse(result.body, { accountUuid: null, fetchedAtMs: nowMs, identity });
+  if (reading == null) return { outcome: UsageOutcome.NO_DATA };
+  try {
+    const { writeJsonSecure } = await import('./fs-store.mjs');
+    const { usageProbeReadingFile } = await import('./paths.mjs');
+    writeJsonSecure(usageProbeReadingFile(configFolderKey(env)), { version: 1, ...reading });
+  } catch { /* the Debug screen's copy only */ }
+  return { outcome: UsageOutcome.RECORDED, reading };
+}
+
 // Steps 5–8 of one attempt: billing, setup token, the call, the reading. -> { outcome, status?, retryAfterMs?, reading? }
-async function fetchReading(env, now, deps) {
+async function fetchReading(env, now, deps, sessionId) {
   const billingConfigModule = await import('./billing-config.mjs');
   const { BillingSource, hasCustomGateway, normalizePlan } = await import('./billing.mjs');
   const { oauthTokenEnvWithOsProbe } = await import('./claude-settings-env.mjs');
@@ -170,13 +218,23 @@ async function fetchReading(env, now, deps) {
   const fetchClaudeUsage = deps.fetchClaudeUsage == null ? usageApi.fetchClaudeUsage : deps.fetchClaudeUsage;
 
   const nowMs = now().getTime();
+  const entrypoint = env.CLAUDE_CODE_ENTRYPOINT;
+  const desktop = entrypoint === DESKTOP_ENTRYPOINT;
+  const probeCapable = entrypoint == null || PROBE_ENTRYPOINTS.includes(entrypoint);
   const probeEnv = osProbeEnv(env);
   let billingConfig = null;
   try { billingConfig = readBillingConfig(); } catch { billingConfig = null; }
   const source = resolveSource(billingConfig, probeEnv, { readClaudeAccount, now: nowMs });
   const billsSubscription = source === BillingSource.SUBSCRIPTION || source === BillingSource.UNKNOWN;
   if (!billsSubscription || hasCustomGateway(probeEnv) || hasCustomOauthUrl(probeEnv)) return { outcome: UsageOutcome.NOT_SUBSCRIPTION };
-  if (hasOauthTokenIdentity(probeEnv) || recordOwnsIdentity(billingConfig)) return { outcome: UsageOutcome.SETUP_TOKEN };
+  // The desktop app cannot sign in with a setup token, so it always reads its stored sign-in.
+  if (!desktop && (hasOauthTokenIdentity(probeEnv) || recordOwnsIdentity(billingConfig))) {
+    if (!probeCapable || !hasOauthTokenIdentity(probeEnv)) return { outcome: UsageOutcome.SETUP_TOKEN };
+    if (deps.detachedProbe !== true) return startProbe(sessionId, deps);
+    return probeReading(probeEnv.CLAUDE_CODE_OAUTH_TOKEN.trim(), env, nowMs, deps);
+  }
+  // The detached run exists only for a setup token, so it never reads the stored sign-in.
+  if (deps.detachedProbe === true) return { outcome: UsageOutcome.SETUP_TOKEN };
 
   // The token comes from the session's own folder, so the account that stamps it does too.
   const ownAccount = () => readClaudeAccount({ env, homedir: deps.homedir, ownFolderOnly: true });
@@ -186,7 +244,8 @@ async function fetchReading(env, now, deps) {
   if (result.outcome !== usageApi.FETCH_OK) return result;
   if (accountId(before) !== accountId(ownAccount())) return { outcome: UsageOutcome.ACCOUNT_CHANGED };
   const accountUuid = before == null ? null : before.accountUuid;
-  const identity = readingIdentity(before, billingConfig, normalizePlan);
+  // A key-owned record's plan is the key account's, never this sign-in's.
+  const identity = readingIdentity(before, recordOwnsIdentity(billingConfig) ? null : billingConfig, normalizePlan);
   const reading = normalizeUsageResponse(result.body, { accountUuid, fetchedAtMs: nowMs, identity });
   if (reading == null) return { outcome: UsageOutcome.NO_DATA, status: result.status };
   saveUsageUtilization(reading, { env });
