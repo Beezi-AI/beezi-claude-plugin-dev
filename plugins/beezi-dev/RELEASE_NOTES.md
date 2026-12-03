@@ -1,5 +1,10 @@
 # Beezi plugin release notes
 
+## 0.46.14 (2026-12-03) — Options from your Beezi account
+
+### Improved
+- **Options from your Beezi account** — some plugin options now come from your Beezi account, so they are the same on every machine you use.
+
 ## 0.46.13 (2026-12-03) — Plan usage on a setup token
 
 ### Improved

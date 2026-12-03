@@ -9,7 +9,7 @@
       "name": "beezi-dev",
       "source": "./plugins/beezi-dev",
       "description": "Reports Claude Code session usage and cost to Beezi, and shows a personal usage summary on demand. — dev environment build.",
-      "version": "0.46.13-dev.6674",
+      "version": "0.46.14-dev.6676",
       "author": {
         "name": "Beezi",
         "url": "https://beezi.ai"
