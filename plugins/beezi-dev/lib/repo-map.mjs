@@ -4,6 +4,7 @@ import path from 'path';
 import { repoMapFile } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 import { sanitizeRemote } from './git.mjs';
+import { gitDirsOf } from './git-files.mjs';
 
 // A persisted machine-wide map of known git repo roots → origin, plus git-binary-free resolution
 // fallbacks (parent walk-up, origin parsed from .git/config). The map is a self-healing SEED/HINT,
@@ -76,12 +77,29 @@ export function pathHasPrefix(dir, root) {
   return fd === fr || fd.startsWith(fr + '/');
 }
 
-export function upsertRoot(map, root, origin, nowIso = new Date().toISOString()) {
+// Records root → origin only when the root is new or its origin differs, so an unchanged map is never
+// rewritten (detectedAt included). Returns true when the map changed.
+export function upsertRootIfChanged(map, root, origin, nowIso = new Date().toISOString()) {
   const nr = normPath(root);
-  if (!nr) return map;
+  if (!nr) return false;
+  const o = origin == null ? null : origin;
   if (map.roots == null) map.roots = {};
-  map.roots[nr] = { origin: origin == null ? null : origin, detectedAt: nowIso };
+  const entry = map.roots[nr];
+  if (entry != null && entry.origin === o) return false;
+  map.roots[nr] = { origin: o, detectedAt: nowIso };
+  return true;
+}
+
+// upsertRootIfChanged for callers that chain on the map.
+export function upsertRoot(map, root, origin, nowIso) {
+  upsertRootIfChanged(map, root, origin, nowIso);
   return map;
+}
+
+// The case-folded, normalized lookup key of a root: two spellings of one checkout compare equal.
+export function rootKey(p) {
+  const nr = normPath(p);
+  return nr == null ? null : fold(nr);
 }
 
 // The stored origin for a known root (or null). Rescues resolution when the git binary is blocked
@@ -143,31 +161,10 @@ export function originFromGitConfig(root) {
   }
 }
 
+// A worktree's origin lives in the shared common dir; a submodule's in its own git dir.
 function resolveGitConfigPath(root) {
-  const gitPath = path.join(root, '.git');
-  let stat;
-  try {
-    stat = fs.statSync(gitPath);
-  } catch {
-    return null;
-  }
-  if (stat.isDirectory()) return path.join(gitPath, 'config');
-  // `.git` is a file: `gitdir: <path-to-real-git-dir>`.
-  const contents = fs.readFileSync(gitPath, 'utf-8');
-  const m = contents.match(/^gitdir:\s*(.+)\s*$/m);
-  if (!m) return null;
-  let gitDir = m[1].trim();
-  if (!path.isAbsolute(gitDir)) gitDir = path.resolve(root, gitDir);
-  // A worktree's origin lives in the shared common dir; `commondir` points there (usually `../..`).
-  const commondirFile = path.join(gitDir, 'commondir');
-  try {
-    const rel = fs.readFileSync(commondirFile, 'utf-8').trim();
-    const common = path.isAbsolute(rel) ? rel : path.resolve(gitDir, rel);
-    return path.join(common, 'config');
-  } catch {
-    // Submodule (or worktree without commondir): config sits in the git dir itself.
-    return path.join(gitDir, 'config');
-  }
+  const dirs = gitDirsOf(root);
+  return dirs == null ? null : path.join(dirs.commonDir, 'config');
 }
 
 // Minimal INI scan: find the [remote "origin"] section and its first `url =` before the next section.

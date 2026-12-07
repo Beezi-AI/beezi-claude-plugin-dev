@@ -33,7 +33,9 @@ import {
 import { createTranscriptMemo } from './transcript-memo.mjs';
 import { readTranscriptFrom, transcriptAnchor } from './transcript-reader.mjs';
 import { claimIntervals, mergeIntervals, subtractIntervals, totalMs } from './active-time.mjs';
-import { loadRepoMap, saveRepoMap, upsertRoot, knownOrigin, originFromGitConfig } from './repo-map.mjs';
+import { loadRepoMap, saveRepoMap, upsertRootIfChanged, knownOrigin, originFromGitConfig, normPath } from './repo-map.mjs';
+import { gitFileStamps, headBranchFromFiles, originCacheable } from './git-files.mjs';
+import { gitAnsweredRoot } from './repo-root-fast.mjs';
 import { claudeMdLines } from './claude-md.mjs';
 import { allowsLiveFor, isLiveTrackingAllowed, isTenantDark, markTenantDark, markTrackingDisabled, readTrackingState } from './tracking.mjs';
 import { readUsageUtilization as _readUsageUtilization } from './usage-utilization.mjs';
@@ -454,18 +456,58 @@ async function checkpointBody(input, deps, options, gate) {
   const map = loadRepoMap();
   let mapDirty = false;
 
-  const repoRootOf = (dir) => resolveRepoRoot(gitImpl, dir, rootCache, map, deps.runCache == null ? null : deps.runCache.gitRoots);
+  // One per run (the audit shares the run's): fastRepoRoot spends one rev-parse per real repo root.
+  const gitRoots = deps.runCache == null || deps.runCache.gitRoots == null ? new Map() : deps.runCache.gitRoots;
+  const repoRootOf = (dir) => resolveRepoRoot(gitImpl, dir, rootCache, map, gitRoots);
+
+  // The git-free shortcuts below apply only to a root git itself answered for this run: a checkout git
+  // refuses (dubious ownership, no git on PATH) keeps today's '(unknown)' branch and fallback origin.
+  // The audit run (runCache) memoizes git across sessions and never saves the cache, so it skips them.
+  // Stamps are taken once per root, BEFORE git reads the files, so a change during the read is seen next turn.
+  const stampCache = new Map();
+  const stampsOf = (root) => {
+    if (!stampCache.has(root)) stampCache.set(root, deps.runCache == null && gitAnsweredRoot(gitRoots, root) ? gitFileStamps(root) : null);
+    return stampCache.get(root);
+  };
+  // `gitCache` (session state, set up after loadState below) keeps git's own reflog and origin answers per
+  // root with the stamp of the file each came from; an unchanged file means git would answer the same.
+  // cachedFor: the root's stamp of `file` ('logs' | 'config') and its cache entry when that stamp is unchanged.
+  const cachedFor = (root, file) => {
+    const stamps = stampsOf(root);
+    const stamp = stamps == null ? null : stamps[file];
+    const entry = gitCache[normPath(root)];
+    const same = stamp != null && entry != null && JSON.stringify(entry[file]) === JSON.stringify(stamp);
+    return { stamp, hit: same ? entry : null };
+  };
+  const remember = (root, fields) => {
+    const key = normPath(root);
+    gitCache[key] = Object.assign({}, gitCache[key], fields);
+    gitCacheDirty = true;
+  };
 
   const branchOf = (root, ms) => {
     if (!root) return '(unknown)';
     let entry = timelineCache.get(root);
     if (!entry) {
+      const logs = cachedFor(root, 'logs');
       let timeline = null;
       let headBranch = '(unknown)';
-      try { timeline = buildBranchTimeline(readCheckoutEvents(gitImpl, root)); } catch { /* no reflog */ }
+      if (logs.hit != null && Array.isArray(logs.hit.events)) {
+        timeline = buildBranchTimeline(logs.hit.events);
+      } else {
+        try {
+          const events = readCheckoutEvents(gitImpl, root);
+          timeline = buildBranchTimeline(events);
+          if (logs.stamp != null) remember(root, { logs: logs.stamp, events });
+        } catch { /* no reflog */ }
+      }
       // Always resolve current HEAD too: it's the fallback for any line lacking a
       // timestamp even when a reflog timeline exists (otherwise those bill to '(unknown)').
-      try { headBranch = currentBranch(root, gitImpl) || '(unknown)'; } catch { /* keep '(unknown)' */ }
+      const fileBranch = stampsOf(root) == null ? undefined : headBranchFromFiles(root);
+      if (fileBranch !== undefined) headBranch = fileBranch;
+      else {
+        try { headBranch = currentBranch(root, gitImpl) || '(unknown)'; } catch { /* keep '(unknown)' */ }
+      }
       entry = { timeline, headBranch };
       timelineCache.set(root, entry);
     }
@@ -475,12 +517,21 @@ async function checkpointBody(input, deps, options, gate) {
   const resolveRemote = (root) => {
     if (!root) return null;
     if (remoteCache.has(root)) return remoteCache.get(root);
-    // git first (authoritative), then a git-free .git/config parse (rescues dubious-ownership), then
-    // the persisted map (rescues a fully-blocked git binary). Remember any origin we learn.
-    let r = resolveOriginRemote(gitImpl, root);
-    if (!r) r = originFromGitConfig(root);
-    if (!r) r = knownOrigin(root, map);
-    if (r) { upsertRoot(map, root, r); mapDirty = true; }
+    const config = cachedFor(root, 'config');
+    let r;
+    if (config.hit != null && typeof config.hit.origin === 'string') {
+      r = config.hit.origin;
+    } else {
+      // git first (authoritative), then a git-free .git/config parse (rescues dubious-ownership), then
+      // the persisted map (rescues a fully-blocked git binary).
+      r = resolveOriginRemote(gitImpl, root);
+      // Cached only when the repo's config alone yields git's answer and no [include] pulls in an unstamped file.
+      if (r && config.stamp != null && originFromGitConfig(root) === r && originCacheable(root)) remember(root, { config: config.stamp, origin: r });
+      if (!r) r = originFromGitConfig(root);
+      if (!r) r = knownOrigin(root, map);
+    }
+    // Remember any origin we learn; the map is rewritten only when it actually changed.
+    if (r && upsertRootIfChanged(map, root, r)) mapDirty = true;
     remoteCache.set(root, r);
     return r;
   };
@@ -503,6 +554,9 @@ async function checkpointBody(input, deps, options, gate) {
   const emptyResult = empty({ skipped });
   if (!(await gate.take())) return empty({ skipped: { locked: true } });
   const state = loadState(session_id);
+  // Read by branchOf/resolveRemote, which run only from here on; saved with the cursor below.
+  const gitCache = Object.assign({}, state.gitCache);
+  let gitCacheDirty = false;
   // The server is the authority on what actually landed: a local cursor can sit at EOF while the
   // upload was lost, and a re-linked or fresh machine has no state at all. Null = trust local state.
   const startCursor = options.startCursor == null ? null : options.startCursor;
@@ -828,6 +882,10 @@ async function checkpointBody(input, deps, options, gate) {
   }
 
   let stateDirty = false;
+  if (gitCacheDirty) {
+    state.gitCache = gitCache;
+    stateDirty = true;
+  }
 
   // Claude Code renames a session after the first prompt. The new name normally rides on the
   // next billable segment (each report re-reads it), but a session whose rename lands with no

@@ -1,5 +1,12 @@
 # Beezi plugin release notes
 
+## 0.46.15 (2026-12-07) — Faster turn end and session start
+
+### Improved
+- **Faster end of every turn** — Beezi now asks git about each repository once per turn instead of three to twelve times, and reuses git's earlier answers while the repository's git files are unchanged. It also stops rewriting its saved repository list when nothing changed. On Windows this takes about 0.2–0.8 s off each turn.
+- **Faster start in a folder of many repositories** — when Claude Code opens in a folder that holds many repositories, Beezi no longer asks git about every one of them on each start, resume, clear and compact. Repositories it already knows are skipped, and new ones are mapped for at most 1.5 s per start. A folder of 41 repositories went from about 6 s to under 0.1 s once mapped.
+- **Same analytics** — branch and repository names sent to Beezi are exactly what git reports, as before.
+
 ## 0.46.14 (2026-12-03) — Options from your Beezi account
 
 ### Improved
