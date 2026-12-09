@@ -26,8 +26,8 @@ import { getAuthentication as _getAuthentication } from './token.mjs';
 //   any other reason                     → kept
 // A 401, 408 or 429 never deletes an item.
 
-// The longest one POST may take (postJson's default timeout), as checkpoint's POST_BUDGET_MS.
-// Not imported from checkpoint.mjs: this module stays off the hook path's import graph.
+// The longest one POST may take (postJson's default timeout), as upload-queue's POST_BUDGET_MS.
+// Not imported from upload-queue.mjs: this module stays off the hook path's import graph.
 export const OUTBOX_POST_BUDGET_MS = 3000;
 
 // 'sent' | 'dropped' | 'auth' | 'retry'

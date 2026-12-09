@@ -25,6 +25,13 @@ export function accountRecipient(row) {
   return toSession(row, null);
 }
 
+// Every linked row of an account list as a tokenless recipient; a null list or entry yields none.
+export function linkedRecipients(rows) {
+  return (rows || [])
+    .filter((row) => row != null && row.status === AccountStatus.LINKED)
+    .map(accountRecipient);
+}
+
 async function resolve(row, deps) {
   if (row == null || row.status !== AccountStatus.LINKED) return null;
   if (deps.getAccessToken && !deps.getAuthentication) {

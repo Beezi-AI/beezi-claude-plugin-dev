@@ -25,6 +25,13 @@ function shortHash(text) {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 8);
 }
 
+// The path rules of the platform a caller names (deps.platform), not only the host's: on a real
+// machine the two agree, and a stated platform keeps its own separators on any host.
+export function pathFor(deps = {}) {
+  const platform = deps.platform == null ? process.platform : deps.platform;
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
 // Where Claude Code keeps its sign-in, named as Claude Code 2.1.330 names it: a defined
 // CLAUDE_SECURESTORAGE_CONFIG_DIR (even empty) wins over the raw, unresolved CLAUDE_CONFIG_DIR text.
 export function claudeCredentialStore(env, deps = {}) {
@@ -32,7 +39,7 @@ export function claudeCredentialStore(env, deps = {}) {
   const folder = env.CLAUDE_SECURESTORAGE_CONFIG_DIR == null ? env.CLAUDE_CONFIG_DIR : env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   return {
     keychainSuffix: folder ? shortHash(folder.normalize('NFC')) : null,
-    credentialsDir: (folder || path.join(homedir, '.claude')).normalize('NFC'),
+    credentialsDir: (folder || pathFor(deps).join(homedir, '.claude')).normalize('NFC'),
   };
 }
 
@@ -42,10 +49,11 @@ export function claudeCredentialStore(env, deps = {}) {
 export function configFolderKey(env, deps = {}) {
   const homedir = deps.homedir == null ? os.homedir() : deps.homedir;
   const platform = deps.platform == null ? process.platform : deps.platform;
-  const store = claudeCredentialStore(env, { homedir });
+  const store = claudeCredentialStore(env, { homedir, platform });
   if (platform === 'darwin') return store.keychainSuffix || DEFAULT_FOLDER_KEY;
-  const folder = path.resolve(store.credentialsDir);
-  return folder === path.resolve(homedir, '.claude') ? DEFAULT_FOLDER_KEY : shortHash(folder);
+  const p = pathFor({ platform });
+  const folder = p.resolve(store.credentialsDir);
+  return folder === p.resolve(homedir, '.claude') ? DEFAULT_FOLDER_KEY : shortHash(folder);
 }
 
 // Coarse product tier from the org/seat shape (team/enterprise/max/pro/free), or null.

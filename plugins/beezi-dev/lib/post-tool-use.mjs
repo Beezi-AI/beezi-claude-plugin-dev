@@ -40,7 +40,7 @@ export async function dispatchPostToolUse(input, deps = {}) {
       : deps.runCheckpoint;
     // The queue goes to the background uploader. No lockWaitMs: a PostToolUse run skips when the
     // session lock is held (a Stop or another checkpoint is already covering this window).
-    const result = await runCheckpoint(input, {}, { backgroundFlush: true, localOnly: true });
+    const result = await runCheckpoint(input, {}, {});
     // This checkpoint covered the window a pulse would: no pulse within the next interval.
     if (input.session_id) refreshPulseClaim(input.session_id);
     await pingUsage(input, deps);

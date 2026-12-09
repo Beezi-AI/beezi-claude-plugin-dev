@@ -200,7 +200,7 @@ export function resolveRemoteOffline(dir, map) {
   let remote = root == null ? null : knownOrigin(root, map);
   if (remote == null && root != null) remote = originFromGitConfig(root);
   if (remote) return remote;
-  // Same stand-in checkpoint.mjs falls back to, byte for byte: only the folder name travels, and
+  // Same stand-in checkpoint-segments.mjs's localRemote() falls back to, byte for byte: only the folder name travels, and
   // the `local:` prefix keeps it from ever canonicalizing onto a real remote server-side.
   const base = path.basename(root == null ? dir : root);
   return base ? `local:${base}` : null;

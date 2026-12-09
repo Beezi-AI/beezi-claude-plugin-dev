@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getAccessToken as _getAccessToken, getAuthentication as _getAuthentication } from './token.mjs';
-import { flushUnderUploadLock } from './checkpoint.mjs';
+import { flushUnderUploadLock } from './upload-queue.mjs';
 import { maybeSpawnUploadWorker } from './upload-trigger.mjs';
 import { hookDeadline } from './hook-budget.mjs';
 import { git as _git, resolveOriginRemote } from './git.mjs';

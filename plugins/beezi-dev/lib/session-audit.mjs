@@ -3,7 +3,8 @@ import path from 'path';
 import { sessionFor as _sessionFor } from './sessions.mjs';
 import { getAuthentication as _getAuthentication, getAccessToken as _getAccessToken, INTERACTIVE_REFRESH_WAIT_MS } from './token.mjs';
 import { AUTH_STATES } from './auth-state.mjs';
-import { runCheckpoint as _runCheckpoint, flushQueue as _flushQueue } from './checkpoint.mjs';
+import { runCheckpoint as _runCheckpoint } from './checkpoint.mjs';
+import { flushQueue as _flushQueue } from './upload-queue.mjs';
 import { git } from './git.mjs';
 import { memoizeGit } from './git-memo.mjs';
 import { listAllTranscripts as _listAllTranscripts, firstRecordedCwd as _firstRecordedCwd } from './transcript-index.mjs';
@@ -868,16 +869,12 @@ async function runAuditUnlocked(deps, options) {
             transcript_path: entry.transcriptPath,
             cwd: recordedCwd(entry.transcriptPath),
           },
-          { fetchImpl, runCache, transcriptMemo, readUsageUtilization, readClaudeAccount },
+          { runCache, transcriptMemo, readUsageUtilization, readClaudeAccount },
           {
+            mode: 'import',
             sessions: [session],
             sink: (payload) => reports.push(payload),
-            skipFlush: true,
-            collectSessionErrors: true,
-            persistState: false,
-            skipLiveTrackingGate: true,
             startCursor: startCursorFor(entry.sessionId),
-            skipInstallationBinding: true,
           },
         );
         sessionErrors = checkpoint == null || checkpoint.sessionErrors == null ? [] : checkpoint.sessionErrors;

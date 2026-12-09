@@ -37,7 +37,7 @@ export async function pingUsageSnapshot(deps = {}) {
 
   // Heavy imports stay off the fast path — reached only when the slot is open or on the detached probe run.
   const sessionsModule = await import('./sessions.mjs');
-  const { listAccounts: _listAccounts, AccountStatus } = await import('./accounts.mjs');
+  const { listAccounts: _listAccounts } = await import('./accounts.mjs');
   const { allowsLiveFor, readTrackingState } = await import('./tracking.mjs');
   const { readSessionWorkspace, expandTargets, resolveTargets } = await import('./workspace.mjs');
   const listAccounts = deps.listAccounts == null ? _listAccounts : deps.listAccounts;
@@ -55,9 +55,7 @@ export async function pingUsageSnapshot(deps = {}) {
   }
   // Rows become recipients only through accountRecipient: a row's own tenantId is the web-side
   // tenant, and expandTargets would follow it unexpanded.
-  const accounts = (rows || [])
-    .filter((row) => row != null && row.status === AccountStatus.LINKED)
-    .map(sessionsModule.accountRecipient);
+  const accounts = sessionsModule.linkedRecipients(rows);
   if (accounts.length === 0) {
     record(UsageOutcome.NOT_LINKED);
     return { reported: false, reason: 'no-token' };

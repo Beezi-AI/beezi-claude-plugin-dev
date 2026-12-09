@@ -1,5 +1,14 @@
 # Beezi plugin release notes
 
+## 0.46.18 (2026-12-09) — Cleaner session reporting
+
+### Improved
+- **Cleaner session reporting** — since 0.43 every hook saves its reports and errors on your machine and the background uploader sends them. The old code that could send them straight from a hook is now removed, and the reporting code is split into smaller parts that are easier to change safely.
+- **Nothing changes for you** — Beezi sends exactly the same data as before, at the same moments.
+
+### Fixed
+- **No lost reports on Windows** — when two Beezi hooks saved the same report at the same moment, Windows could refuse one of the saves and that report was lost. Beezi now waits a moment and saves it again.
+
 ## 0.46.17 (2026-12-09) — Reminder when your Beezi sign-in stops working
 
 ### Improved

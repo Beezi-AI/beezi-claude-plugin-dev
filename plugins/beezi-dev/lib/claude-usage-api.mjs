@@ -1,9 +1,8 @@
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
-import path from 'path';
 import { resolveAbortController } from './abort-compat.mjs';
-import { claudeCredentialStore } from './claude-account.mjs';
+import { claudeCredentialStore, pathFor } from './claude-account.mjs';
 import { resolveFetch } from './fetch-compat.mjs';
 import { pluginVersion } from './telemetry.mjs';
 import { UsageOutcome } from './usage-utilization.mjs';
@@ -67,7 +66,7 @@ function storedCredentials(deps, env) {
     if (text != null) return text;
   }
   const readFile = deps.readFile == null ? (file) => fs.readFileSync(file, 'utf8') : deps.readFile;
-  return readFile(path.join(claudeCredentialStore(env, deps).credentialsDir, CREDENTIALS_FILE));
+  return readFile(pathFor(deps).join(claudeCredentialStore(env, deps).credentialsDir, CREDENTIALS_FILE));
 }
 
 // Whole seconds or an HTTP date; anything else is null.

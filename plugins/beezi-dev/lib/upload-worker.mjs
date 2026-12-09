@@ -10,11 +10,12 @@ import { logDebug as _logDebug } from './debug-log.mjs';
 // The background uploader: one process per Beezi home drains every linked account's queue under
 // the owned lock `upload` (<home>/upload.lock), so hooks only enqueue and hand off.
 //
-// Everything heavy (checkpoint.mjs for flushQueue, token.mjs and sessions.mjs for credentials,
+// Everything heavy (upload-queue.mjs for flushQueue, token.mjs and sessions.mjs for credentials,
 // outbox-delivery.mjs and the snapshot/binding posts) is imported lazily inside runUploadWorker. The spawn gate (upload-trigger.mjs) imports this module
-// on every hook for the status and queue helpers, and checkpoint.mjs imports the gate: a static
-// import of checkpoint.mjs here would make that a cycle and load the whole reporting path into
-// a gate that only needs a few stat calls.
+// on every hook for the status and queue helpers. upload-queue.mjs statically imports UPLOAD_LOCK
+// from this module, so this module must load upload-queue.mjs only through its dynamic
+// loadModules(): a static import here would make a cycle, and would load the whole reporting
+// path into a gate that only needs a few stat calls.
 
 export const UPLOAD_LOCK = 'upload';
 // The lock dir's mtime is touched this often. Far inside LOCK_STALE_MS (10 min), so a live
@@ -114,15 +115,15 @@ function count(results, field) {
 }
 
 async function loadModules() {
-  const checkpoint = await import('./checkpoint.mjs');
+  const queue = await import('./upload-queue.mjs');
   const token = await import('./token.mjs');
   const sessions = await import('./sessions.mjs');
   const accounts = await import('./accounts.mjs');
   const delivery = await import('./outbox-delivery.mjs');
   const binding = await import('./installation-binding.mjs');
   return {
-    flushQueue: checkpoint.flushQueue,
-    postBudgetMs: checkpoint.POST_BUDGET_MS,
+    flushQueue: queue.flushQueue,
+    postBudgetMs: queue.POST_BUDGET_MS,
     getAuthentication: token.getAuthentication,
     interactiveWaitMs: token.INTERACTIVE_REFRESH_WAIT_MS,
     linkedSessions: sessions.linkedSessions,

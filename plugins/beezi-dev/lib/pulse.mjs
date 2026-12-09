@@ -58,9 +58,9 @@ export async function maybeRunPulse(input, deps = {}) {
   const runCheckpoint =
     deps.runCheckpoint == null ? (await import('./checkpoint.mjs')).runCheckpoint : deps.runCheckpoint;
   // The pulse substitutes for a Stop that is not coming, so it runs what a Stop would: segments,
-  // plus the timeline and usage snapshot on the Stop cadence. localOnly: no
+  // plus the timeline and usage snapshot on the Stop cadence. No
   // credential read and no network; the queue and the outbox go to the background uploader.
   // No lockWaitMs: a PostToolUse run skips when the session lock is held.
-  const result = await runCheckpoint(input, {}, { emitTimeline: 'cadence', backgroundFlush: true, localOnly: true });
+  const result = await runCheckpoint(input, {}, { emitTimeline: 'cadence' });
   return { ran: true, result };
 }

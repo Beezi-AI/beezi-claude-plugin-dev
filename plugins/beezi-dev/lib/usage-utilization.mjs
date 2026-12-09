@@ -68,7 +68,7 @@ export function normalizeUsageResponse(body, { accountUuid, fetchedAtMs, identit
 
 function readingFile(deps) {
   const env = deps.env == null ? process.env : deps.env;
-  return usageReadingFile(configFolderKey(env));
+  return usageReadingFile(configFolderKey(env, deps));
 }
 
 export function saveUsageUtilization(reading, deps = {}) {
