@@ -1,5 +1,11 @@
 # Beezi plugin release notes
 
+## 0.46.16 (2026-12-07) — No Cowork watcher without Claude Desktop
+
+### Improved
+- **One background process less for terminal users** — the Cowork watcher now starts only when Claude Desktop's Cowork cache changed in the last 24 hours. Before, it started after every turn on every linked machine, looked for Claude Desktop for two minutes, and exited, even where Desktop was never installed. On Windows each of those runs also started about five PowerShell processes.
+- **Same Cowork analytics** — when Desktop is in use, the watcher starts on the next turn as before. Anything Desktop cached while the watcher was off is still uploaded by the hourly background sync.
+
 ## 0.46.15 (2026-12-07) — Faster turn end and session start
 
 ### Improved
