@@ -1,5 +1,13 @@
 # Beezi plugin release notes
 
+## 0.46.17 (2026-12-09) — Reminder when your Beezi sign-in stops working
+
+### Improved
+- **A reminder when your Beezi sign-in is broken** — if a login that signing in again would fix (Beezi no longer accepts your saved sign-in, or the server rejected the link) has been broken for 48 hours or more, Beezi now asks about it when a session starts, before your first request. Accounts that were already broken when you update count from the time they broke.
+- **Four answers** — `Log in now`, `Log in, upload missed sessions`, `Remind me next session` or `Skip, don't remind me`.
+- **Skip lasts for this break only** — if that account later signs in and breaks again, Beezi asks again.
+- **Several broken accounts** — each one gets its own question, which names the email to sign in with.
+
 ## 0.46.16 (2026-12-07) — No Cowork watcher without Claude Desktop
 
 ### Improved

@@ -42,10 +42,14 @@ runHook(DIAGNOSTIC_SOURCES.SESSION_START, async () => {
     await maybeStartPendingHistory(reads);
     await maybeStartHistoryScans(reads);
   }
+  let reloginPrompt = null;
   let joinedPrompt = null;
   let workspacePrompt = null;
   let historyOffer = null;
   let historyNotice = null;
+  try {
+    if (prompt != null && failure == null) reloginPrompt = await prompt.buildReloginPrompt(input, reads);
+  } catch { /* the reminder is best-effort; the session still starts */ }
   try {
     if (prompt != null) joinedPrompt = await prompt.buildJoinedPrompt(input, reads);
   } catch { /* the ask is best-effort; the session still starts */ }
@@ -56,8 +60,9 @@ runHook(DIAGNOSTIC_SOURCES.SESSION_START, async () => {
   try {
     if (prompt != null && failure == null) historyOffer = await prompt.buildHistoryOfferPrompt(input, reads);
   } catch { /* the offer is best-effort; the session still starts */ }
-  // The joined re-pick comes first, so the current-folder question sees its answers; the history offer comes last.
-  const additionalContext = [joinedPrompt, workspacePrompt, historyOffer].filter(Boolean).join('\n\n') || null;
+  // The re-login reminder comes first: a rejected link makes every later question moot. Then the joined re-pick, so the
+  // current-folder question sees its answers; the history offer comes last.
+  const additionalContext = [reloginPrompt, joinedPrompt, workspacePrompt, historyOffer].filter(Boolean).join('\n\n') || null;
   try {
     if (prompt != null && failure == null) historyNotice = await prompt.buildHistoryNotice(input, reads);
   } catch { /* the ask is best-effort; the session still starts */ }

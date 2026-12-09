@@ -23,7 +23,11 @@ import { resolveFetch } from './fetch-compat.mjs';
 import { whoami, probeIdentity, PROBE_OUTCOMES } from './whoami.mjs';
 import { AUTH_STATES, AUTH_REASONS } from './auth-state.mjs';
 import { authNotice, FORBIDDEN_NOTICE, UPGRADE_RESTART_NOTICE } from './auth-messages.mjs';
-import { takeUpgradeNotice as _takeUpgradeNotice } from './auth-markers.mjs';
+import {
+  takeUpgradeNotice as _takeUpgradeNotice,
+  markLinkRejected as _markLinkRejected,
+  clearLinkRejected as _clearLinkRejected,
+} from './auth-markers.mjs';
 import { recordAuthResult as _recordAuthResult } from './telemetry-auth.mjs';
 import { DIAGNOSTIC_SOURCES } from './telemetry-codes.mjs';
 import { listAccounts, updateAccount, getDefaultKey } from './accounts.mjs';
@@ -239,6 +243,8 @@ export async function runSessionStart(input, deps = {}) {
     ? deps.getAuthentication
     : (deps.getAccessToken == null ? _getAuthentication : ((d, o) => authFromToken(getAccessToken, d, o)));
   const takeUpgradeNotice = deps.takeUpgradeNotice == null ? _takeUpgradeNotice : deps.takeUpgradeNotice;
+  const markLinkRejected = deps.markLinkRejected == null ? _markLinkRejected : deps.markLinkRejected;
+  const clearLinkRejected = deps.clearLinkRejected == null ? _clearLinkRejected : deps.clearLinkRejected;
   const recordAuthResultImpl = deps.recordAuthResult == null ? _recordAuthResult : deps.recordAuthResult;
   const fetchImpl = deps.fetchImpl == null ? resolveFetch() : deps.fetchImpl;
   const gitImpl = deps.gitImpl == null ? _git : deps.gitImpl;
@@ -310,6 +316,7 @@ export async function runSessionStart(input, deps = {}) {
       session = { ...session, token: retry.accessToken, clientId: retry.clientId == null ? session.clientId : retry.clientId };
       probe = await probeToken(session, fetchImpl);
       if (probe.outcome === PROBE_OUTCOMES.UNAUTHORIZED) {
+        try { markLinkRejected(row.key, Date.now()); } catch { /* best-effort */ }
         warn('⚠ Beezi: this machine’s link was rejected — analytics are NOT being tracked. Run /beezi:login to authorize it again.');
         return null;
       }
@@ -318,6 +325,10 @@ export async function runSessionStart(input, deps = {}) {
       recordAuthResultImpl({ authState: AUTH_STATES.UNAVAILABLE, reason: AUTH_REASONS.FORBIDDEN }, { source: DIAGNOSTIC_SOURCES.SESSION_START, account: row.key });
       warn(FORBIDDEN_NOTICE);
       return null;
+    }
+    // A verdict that the link works; an UNAVAILABLE probe says nothing, so it never clears.
+    if (probe.outcome === PROBE_OUTCOMES.AUTHENTICATED) {
+      try { clearLinkRejected(row.key); } catch { /* best-effort */ }
     }
     if (probe.outcome === PROBE_OUTCOMES.UNAVAILABLE && probe.reason != null) {
       recordAuthResultImpl({ authState: AUTH_STATES.UNAVAILABLE, reason: probe.reason }, { source: DIAGNOSTIC_SOURCES.SESSION_START, account: row.key });
