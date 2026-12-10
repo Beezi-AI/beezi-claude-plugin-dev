@@ -18,6 +18,8 @@ const FAILED_OUTCOMES = Object.freeze([
 ]);
 
 const DESKTOP_ENTRYPOINT = 'claude-desktop';
+// On the desktop app these outcomes retry with the token it started Claude Code with.
+const DESKTOP_FALLBACK_OUTCOMES = Object.freeze([UsageOutcome.STALE_TOKEN, UsageOutcome.NO_CLAUDE_TOKEN]);
 // Surfaces that can run on a setup token; an unset entrypoint is an older CLI.
 const PROBE_ENTRYPOINTS = ['', 'cli', 'claude-vscode'];
 const PROBE_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'usage-probe.mjs');
@@ -81,7 +83,7 @@ export async function pingUsageSnapshot(deps = {}) {
   let fetched;
   try { fetched = await fetchReading(env, now, deps, sessionId); } catch (error) { fetched = { outcome: UsageOutcome.LOCAL_ERROR, error }; }
   record(fetched.outcome, fetched.retryAfterMs, true);
-  await logUsage(fetched.outcome, detached, deps);
+  await logUsage(fetched.outcome, detached, fetched.desktop, deps);
   if (FAILED_OUTCOMES.includes(fetched.outcome)) await reportFailure(fetched, deps);
   if (fetched.outcome !== UsageOutcome.RECORDED) return { reported: false, reason: fetched.outcome };
   const sample = fetched.reading;
@@ -117,14 +119,23 @@ const accountId = (account) => (account == null ? null : account.accountUuid || 
 
 const orNull = (value) => (value == null ? null : value);
 
+const sameUuid = (account, uuid) => account != null && typeof account.accountUuid === 'string'
+  && account.accountUuid.toLowerCase() === String(uuid).toLowerCase();
+
+async function callUsage(fetchClaudeUsage, opts) {
+  try { return await fetchClaudeUsage(opts); } catch { return { outcome: UsageOutcome.UNAVAILABLE }; }
+}
+
 // A custom OAuth endpoint signs the session in somewhere other than claude.ai: billed elsewhere.
 const hasCustomOauthUrl = (env) => typeof env.CLAUDE_CODE_CUSTOM_OAUTH_URL === 'string' && env.CLAUDE_CODE_CUSTOM_OAUTH_URL !== '';
 
-// One debug.log event per attempt, when debug mode is on: the outcome and which process ran it.
-async function logUsage(outcome, detached, deps) {
+// One debug.log event per attempt, when debug mode is on: the outcome, which process ran it, and the desktop retry's note when one ran.
+async function logUsage(outcome, detached, desktop, deps) {
   try {
     const logDebug = deps.logDebug == null ? (await import('./debug-log.mjs')).logDebug : deps.logDebug;
-    logDebug({ kind: 'usage', outcome, via: detached ? 'probe' : 'hook' });
+    const event = { kind: 'usage', outcome, via: detached ? 'probe' : 'hook' };
+    if (desktop != null) event.desktop = desktop;
+    logDebug(event);
   } catch { /* logging only observes */ }
 }
 
@@ -225,7 +236,7 @@ async function fetchReading(env, now, deps, sessionId) {
   const source = resolveSource(billingConfig, probeEnv, { readClaudeAccount, now: nowMs });
   const billsSubscription = source === BillingSource.SUBSCRIPTION || source === BillingSource.UNKNOWN;
   if (!billsSubscription || hasCustomGateway(probeEnv) || hasCustomOauthUrl(probeEnv)) return { outcome: UsageOutcome.NOT_SUBSCRIPTION };
-  // The desktop app cannot sign in with a setup token, so it always reads its stored sign-in.
+  // The desktop app reads its stored sign-in, or its own sign-in from the claude process env, never a setup token.
   if (!desktop && (hasOauthTokenIdentity(probeEnv) || recordOwnsIdentity(billingConfig))) {
     if (!probeCapable || !hasOauthTokenIdentity(probeEnv)) return { outcome: UsageOutcome.SETUP_TOKEN };
     if (deps.detachedProbe !== true) return startProbe(sessionId, deps);
@@ -234,18 +245,29 @@ async function fetchReading(env, now, deps, sessionId) {
   // The detached run exists only for a setup token, so it never reads the stored sign-in.
   if (deps.detachedProbe === true) return { outcome: UsageOutcome.SETUP_TOKEN };
 
-  // The token comes from the session's own folder, so the account that stamps it does too.
+  // The reading is stamped with the session folder's account; a desktop sign-in is used only when it names that account.
   const ownAccount = () => readClaudeAccount({ env, homedir: deps.homedir, ownFolderOnly: true });
   const before = ownAccount();
-  let result;
-  try { result = await fetchClaudeUsage({ env, now }); } catch { result = { outcome: UsageOutcome.UNAVAILABLE }; }
+  let result = await callUsage(fetchClaudeUsage, { env, now });
+  let desktopNote;
+  if (desktop && DESKTOP_FALLBACK_OUTCOMES.includes(result.outcome)) {
+    const desktopSignIn = deps.desktopSignIn == null ? (await import('./process-env-token.mjs')).desktopSignIn : deps.desktopSignIn;
+    const signIn = desktopSignIn(env);
+    if (signIn == null) return { ...result, desktop: 'none' };
+    if (!sameUuid(before, signIn.accountUuid)) return { outcome: UsageOutcome.ACCOUNT_CHANGED, desktop: UsageOutcome.ACCOUNT_CHANGED };
+    const retry = await callUsage(fetchClaudeUsage, { env, now, token: signIn.token });
+    if (retry.outcome !== usageApi.FETCH_OK) return { ...result, desktop: retry.outcome };
+    result = retry;
+    desktopNote = retry.outcome;
+  }
+  const withNote = (fetched) => (desktopNote == null ? fetched : { ...fetched, desktop: desktopNote });
   if (result.outcome !== usageApi.FETCH_OK) return result;
-  if (accountId(before) !== accountId(ownAccount())) return { outcome: UsageOutcome.ACCOUNT_CHANGED };
+  if (accountId(before) !== accountId(ownAccount())) return withNote({ outcome: UsageOutcome.ACCOUNT_CHANGED });
   const accountUuid = before == null ? null : before.accountUuid;
   // A key-owned record's plan is the key account's, never this sign-in's.
   const identity = readingIdentity(before, recordOwnsIdentity(billingConfig) ? null : billingConfig, normalizePlan);
   const reading = normalizeUsageResponse(result.body, { accountUuid, fetchedAtMs: nowMs, identity });
-  if (reading == null) return { outcome: UsageOutcome.NO_DATA, status: result.status };
+  if (reading == null) return withNote({ outcome: UsageOutcome.NO_DATA, status: result.status });
   saveUsageUtilization(reading, { env });
-  return { outcome: UsageOutcome.RECORDED, reading };
+  return withNote({ outcome: UsageOutcome.RECORDED, reading });
 }

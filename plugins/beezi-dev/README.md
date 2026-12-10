@@ -97,7 +97,14 @@ Beezi never stores it, never sends it to Beezi and never changes or refreshes it
 plan-usage percentages, Beezi reads the Claude sign-in already on this machine: the macOS keychain
 item Claude Code uses, or `.credentials.json` in the Claude config folder. It follows
 `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` the way Claude Code does when
-`CLAUDE_CODE_CUSTOM_OAUTH_URL` is not set. It sends the token only to Anthropic's own usage
+`CLAUDE_CODE_CUSTOM_OAUTH_URL` is not set. In the desktop app, when that sign-in has expired or is
+missing, Beezi reads with the sign-in the desktop app starts Claude Code with instead
+(`CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_ACCOUNT_UUID` from Claude Code's own process environment:
+`ps` on macOS, `/proc` on Linux; not on Windows, where only the stored sign-in is read). It uses that
+token only when `CLAUDE_CODE_ACCOUNT_UUID` is the same Claude account as the session folder's
+`.claude.json`; otherwise it takes no reading. It is the token the session started with, so a
+session that outlives it takes no reading until the next session starts. It is used for this usage
+read only. It sends the token only to Anthropic's own usage
 endpoint (`api.anthropic.com`), at most once every 15 minutes per Claude sign-in, for each
 installed Beezi plugin, while you work.
 
@@ -108,7 +115,8 @@ The reading goes to Beezi under exactly that identity. Nothing from another sign
 is added. Sessions that run on an API key, sessions with
 `CLAUDE_CODE_CUSTOM_OAUTH_URL` set (for example FedStart, where Claude Code keeps the sign-in under
 another name), and machines whose plan record belongs to a setup key Beezi cannot read take no reading (the
-desktop app is the exception: it always reads the stored sign-in).
+desktop app is the exception: it always reads the stored sign-in, or its own sign-in for the same
+Claude account as above).
 
 ### Sessions on a setup token
 
@@ -123,7 +131,8 @@ the reading. Same limit: at most once every 15 minutes per Claude config folder,
 Beezi plugin, while you work. Each request spends one tiny Haiku call against the token's own
 limits. The reading is sent under the key's fingerprint only (first 12 and last 4 characters, and
 the length), with no account, email, organization or plan, and is not stamped onto session reports.
-The desktop app cannot sign in with a setup token, so it always reads the stored sign-in. Other
+The desktop app cannot sign in with a setup token, so it always reads the stored sign-in, or its own
+sign-in for the same Claude account when the stored one has expired or is missing. Other
 surfaces on a setup token (the Agent SDK) take no reading.
 
 Two other network requests carry none of the data above:
@@ -358,7 +367,7 @@ npm test   # runs node --test (Node built-in runner, no jest); no install/build 
 - **The fingerprint is never an identity claim**: it is low-entropy (`sk-ant-oat01` prefixes every setup token, so `last4` + `length` carry the whole identity) and unverifiable, so the server must never resolve an account *from* it. What it establishes is that the machine bills a subscription. The account comes from the **caller's own membership** — evidence the server already holds — and the credential row is then bound to it. Two consequences a server implementer must preserve: (a) a check-in that resolved its account from anything weaker than a vendor-issued `accountUuid` may **fill** an empty credential→account binding but must never **move** an existing one, or whoever wrote last captures every other reporter's sessions through the fingerprint arm; (b) the fallback finds an account, never creates one — minting one per key would forge a new human on every token rotation and merge everyone behind a shared org key into one person.
 - **The account row for a token-only user is created from the credential**: when the caller has no vendor account at all (a CI runner whose user never logged in from an ordinary machine), the check-in mints an account row with no `account_uuid` and no `email` and binds the setup-token credential to it — the fingerprint stays stored once, on `cli_agent_credentials`, and the account is identified by the FK that reaches it. Serialization rests on the credential row's own lock, so no unique index on the account side is involved. A later check-in that reports a real `accountUuid` does **not** absorb that row (the portal's automatic absorb covers only email-only provisional rows, and a token machine never sends a uuid and a fingerprint together); the row is folded into a real account only by a manual link in the portal.
 - **Accepted limits of token-only identity**: rotating the setup token mints a new credential and therefore a new account row; only a manual link in the portal heals the split. A user belonging to several vendor accounts gets the most recently active one; no client-side signal can do better, since the account id in `~/.claude.json` comes from the same stale file. Retrospective ingest (`/beezi:sync`) resolves against the binding *current at upload time*, so history from before a token changed hands lands on the token's current account.
-- **Usage snapshots carry the identity read with them**: each reading is saved with the account of its own config folder's `.claude.json` (account id, email, organization) and is sent under exactly that. Its plan comes from `billing.json` only when that record names the same account and organization (an unstated side does not count as a difference); otherwise from the same `.claude.json`. Nothing from the worker's environment or another sign-in is added. Under an API key, `CLAUDE_CODE_CUSTOM_OAUTH_URL`, or a plan record that belongs to a setup key whose token Beezi cannot read, no reading is taken (the desktop app is the exception: it always reads the stored sign-in, stamped with that sign-in's own account and plan). A terminal or VS Code session whose setup token Beezi can read (including from the claude process's own environment, `lib/process-env-token.mjs`) takes its reading with a detached `claude -p` probe (`lib/claude-usage-probe.mjs`, `scripts/usage-probe.mjs`); that reading has no account id and carries only `oauth_key_prefix` / `oauth_key_last4` / `oauth_key_length`, which the endpoint accepts, and it is outboxed without being saved as the folder's reading, so no session report stamps it. A reading queued by 0.46.8 carries the account id only and is dropped at upgrade, not sent.
+- **Usage snapshots carry the identity read with them**: each reading is saved with the account of its own config folder's `.claude.json` (account id, email, organization) and is sent under exactly that. Its plan comes from `billing.json` only when that record names the same account and organization (an unstated side does not count as a difference); otherwise from the same `.claude.json`. Nothing from the worker's environment or another sign-in is added. Under an API key, `CLAUDE_CODE_CUSTOM_OAUTH_URL`, or a plan record that belongs to a setup key whose token Beezi cannot read, no reading is taken (the desktop app is the exception: it always reads the stored sign-in, stamped with that sign-in's own account and plan; when that sign-in has expired or is missing it reads with the token the app started Claude Code with, `desktopSignIn` in `lib/process-env-token.mjs`, only when its `CLAUDE_CODE_ACCOUNT_UUID` is the account of the session folder's `.claude.json`, so the reading is stamped with the account that owns the token; a different account takes no reading and records `account-changed`, and a session that outlives its launch token records `stale-token` until the next session starts). A terminal or VS Code session whose setup token Beezi can read (including from the claude process's own environment, `lib/process-env-token.mjs`) takes its reading with a detached `claude -p` probe (`lib/claude-usage-probe.mjs`, `scripts/usage-probe.mjs`); that reading has no account id and carries only `oauth_key_prefix` / `oauth_key_last4` / `oauth_key_length`, which the endpoint accepts, and it is outboxed without being saved as the folder's reading, so no session report stamps it. A reading queued by 0.46.8 carries the account id only and is dropped at upgrade, not sent.
 
 ## Cached Cowork sessions
 

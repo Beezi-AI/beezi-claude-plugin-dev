@@ -1,5 +1,14 @@
 # Beezi plugin release notes
 
+## 0.46.19 (2026-12-10) — Plan limits in the Claude desktop app
+
+### Fixed
+- **Plan limits for desktop app users** — in the Claude desktop app, Beezi read your plan usage only with the sign-in the `claude` terminal command saves. The desktop app never renews that sign-in, so if you work only in the app, Beezi stopped recording your 5-hour and weekly limits once it expired. Beezi still uses the terminal sign-in while it is valid, and now reads with the desktop app's own sign-in when that one has expired or is missing.
+- **Same Claude account only** — Beezi uses the desktop app's sign-in only when it belongs to the same Claude account as your session. If it belongs to another account, Beezi skips that reading.
+- **Until the session ends** — Beezi uses the sign-in the desktop app started the session with. If a very long session outlives it, Beezi records no limits until your next session starts.
+- **macOS only** — this fix works on macOS. On Windows, Beezi still reads only the terminal sign-in, so run `claude` in a terminal and sign in again when your limits stop updating.
+- **Nothing else changes** — the desktop app's sign-in is used only to read your plan usage. Sessions are still reported under your Claude account.
+
 ## 0.46.18 (2026-12-09) — Cleaner session reporting
 
 ### Improved

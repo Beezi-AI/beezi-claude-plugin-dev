@@ -104,13 +104,15 @@ async function usageResult(response, nowMs) {
 export async function fetchClaudeUsage(deps = {}) {
   const env = deps.env == null ? process.env : deps.env;
   const nowMs = (deps.now == null ? new Date() : deps.now()).getTime();
-  let token = null;
+  let token = typeof deps.token === 'string' ? deps.token : null;
   let expiresAt = null;
-  try {
-    const oauth = JSON.parse(storedCredentials(deps, env), keepTokenFields).claudeAiOauth;
-    if (typeof oauth.accessToken === 'string') token = oauth.accessToken;
-    if (typeof oauth.expiresAt === 'number') expiresAt = oauth.expiresAt;
-  } catch { token = null; }
+  if (token == null) {
+    try {
+      const oauth = JSON.parse(storedCredentials(deps, env), keepTokenFields).claudeAiOauth;
+      if (typeof oauth.accessToken === 'string') token = oauth.accessToken;
+      if (typeof oauth.expiresAt === 'number') expiresAt = oauth.expiresAt;
+    } catch { token = null; }
+  }
   if (!token) return { outcome: UsageOutcome.NO_CLAUDE_TOKEN };
   if (expiresAt != null && expiresAt <= nowMs) return { outcome: UsageOutcome.STALE_TOKEN };
 

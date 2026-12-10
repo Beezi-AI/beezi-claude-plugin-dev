@@ -156,7 +156,7 @@ export function readClaudeAccountAnchor(deps = {}) {
 
 // Read ONLY the non-secret oauthAccount subscription fields. Never opens `.credentials.json`,
 // never returns or exposes access/refresh tokens. Returns null when no account info exists.
-// deps.ownFolderOnly reads only the session's own folder file, for stamping a reading made with its token.
+// deps.ownFolderOnly reads only the session's own config folder's `.claude.json`, skipping the other candidates.
 export function readClaudeAccount(deps = {}) {
   const readFile = deps.readFile == null ? ((p) => fs.readFileSync(p, 'utf-8')) : deps.readFile;
   const exists = deps.exists == null ? ((p) => fs.existsSync(p)) : deps.exists;

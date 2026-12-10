@@ -141,7 +141,7 @@ function eventSummary(event) {
   if (event.kind === 'request') return `${event.method} ${urlPath(event.url)} ${event.status != null ? event.status : event.error}`;
   if (event.kind === 'error') return `${event.code} ${event.message}`;
   if (event.kind === 'upload') return event.flushed != null ? `${event.outcome} · ${event.flushed} sent` : event.outcome;
-  if (event.kind === 'usage') return `usage ${event.outcome} · ${event.via}`;
+  if (event.kind === 'usage') return `usage ${event.outcome} · ${event.via}${event.desktop != null ? ` · desktop ${event.desktop}` : ''}`;
   if (event.kind === 'action') return `${event.action} ${event.ok ? 'ok' : 'failed'}`;
   return String(event.kind);
 }
