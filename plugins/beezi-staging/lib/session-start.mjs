@@ -56,6 +56,7 @@ import { readSessionWorkspace, resolveReadTenant, expandTargets, isMultiTenant, 
 import { placeOfDir, routeOfSession } from './route-describe.mjs';
 import { buildBanner, liveOffNote } from './session-banner.mjs';
 import { cardEnabled } from './card-setting.mjs';
+import { applyPortalDevMode } from './debug-setting.mjs';
 
 // Only a new session or /clear asks about a place with no rule (workspace-prompt's ASK_SOURCES).
 const ASK_SOURCES = ['startup', 'clear'];
@@ -268,6 +269,7 @@ export async function runSessionStart(input, deps = {}) {
     return entries.length > 1 ? `Beezi (${s.email || s.key} · ${workspace})` : `Beezi (${workspace})`;
   };
   const warnings = [];
+  const devModes = [];
   const sessions = (await Promise.all(entries.map(async (row) => {
     const warn = (line) => { if (line) warnings.push(line.replace('Beezi:', `${label(row)}:`)); };
     let auth = row.token ? { authState: AUTH_STATES.READY, accessToken: row.token }
@@ -298,6 +300,7 @@ export async function runSessionStart(input, deps = {}) {
     }
     try { recordWhoamiImpl(session.key, probe.who, session.clientId); } catch { /* best-effort */ }
     if (probe.who != null) {
+      devModes.push(probe.who.devMode);
       const patch = {};
       for (const field of ['email', 'name', 'tenantId', 'tenantName', 'tenants', 'anonymization', 'pastSessions']) {
         if (probe.who[field] != null) patch[field] = probe.who[field];
@@ -307,6 +310,7 @@ export async function runSessionStart(input, deps = {}) {
     }
     return { ...session, tenantId: null };
   }))).filter(Boolean);
+  try { applyPortalDevMode(devModes); } catch { /* best-effort */ }
   if (sessions.length === 0) return append(stop(warnings.join('\n')), await updatePromise);
 
   // ONE env for the whole hook. Claude Code 2.1.251 deletes CLAUDE_CODE_OAUTH_TOKEN from every
