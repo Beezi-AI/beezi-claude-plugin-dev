@@ -4,7 +4,7 @@ import path from 'path';
 import { accountsRoot, uploadWorkerFile } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 import { acquireOwnedLock } from './single-instance-lock.mjs';
-import { AUTH_STATES } from './auth-state.mjs';
+import { AUTH_STATES, AUTH_REASONS } from './auth-state.mjs';
 import { logDebug as _logDebug } from './debug-log.mjs';
 
 // The background uploader: one process per Beezi home drains every linked account's queue under
@@ -34,7 +34,10 @@ export const WORKER_RUN_MS = 270000;
 export const BATCH_UNSUPPORTED_MS = 24 * 60 * 60 * 1000;
 // While another process refreshes a token, the sessions are resolved again after this wait, up to AUTH_RESOLVES times in all.
 export const AUTH_RETRY_MS = 2000;
+// A credential read that timed out (a busy machine, e.g. right after a session ends) is resolved again after this wait.
+export const STORAGE_RETRY_MS = 15000;
 const AUTH_RESOLVES = 3;
+const TIMEOUT_REASONS = [AUTH_REASONS.STORAGE_TIMEOUT, AUTH_REASONS.LOCK_TIMEOUT];
 
 const STATUS_VERSION = 1;
 // A crash (a throw out of the run, an uncaught error in the entrypoint) and a watchdog cut-off
@@ -204,20 +207,23 @@ export async function runUploadWorker(deps = {}) {
       // Nobody is waiting on this process, so credential reads get the interactive caps: the
       // longer store-read timeout and a refresh that may wait on another holder's lock.
       let refreshSeen = false;
+      let timeoutSeen = false;
       const interactiveAuth = async (d, o) => {
         const auth = await getAuthentication(d, Object.assign({}, o, { waitMs: mods.interactiveWaitMs }));
         if (auth != null && auth.authState === AUTH_STATES.REFRESHING) refreshSeen = true;
+        if (auth != null && auth.authState === AUTH_STATES.UNAVAILABLE && TIMEOUT_REASONS.indexOf(auth.reason) !== -1) timeoutSeen = true;
         return auth;
       };
       let sessions = [];
       for (let resolves = 1; ; resolves += 1) {
         refreshSeen = false;
+        timeoutSeen = false;
         try {
           sessions = await linkedSessions({ getAuthentication: interactiveAuth });
         } catch { sessions = []; }
         sessions = (Array.isArray(sessions) ? sessions : []).filter((s) => s != null && s.token);
-        if (sessions.length > 0 || !refreshSeen || resolves >= AUTH_RESOLVES) break;
-        await sleep(AUTH_RETRY_MS);
+        if (sessions.length > 0 || !(refreshSeen || timeoutSeen) || resolves >= AUTH_RESOLVES) break;
+        await sleep(refreshSeen ? AUTH_RETRY_MS : STORAGE_RETRY_MS);
       }
 
       if (sessions.length === 0) {

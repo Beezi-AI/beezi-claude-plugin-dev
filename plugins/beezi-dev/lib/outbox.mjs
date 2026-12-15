@@ -5,16 +5,16 @@ import { outboxDir, tenantTag } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 
 // Durable store for hook network work other than session reports: session errors, session
-// timelines and the per-account usage snapshot. Hooks enqueue; the upload worker lists, claims
-// (rename to `.sending`), sends and finishes each item. No token, refresh token or setup-token
+// timelines, timeline-facts pointers and the per-account usage snapshot. Hooks enqueue; the upload
+// worker lists, claims (rename to `.sending`), sends and finishes each item. No token, refresh token or setup-token
 // value is ever written here: enqueueOutbox builds the file body from the documented fields only.
 
-export const OUTBOX_KINDS = Object.freeze({ ERROR: 'error', TIMELINE: 'timeline', SNAPSHOT: 'snapshot' });
+export const OUTBOX_KINDS = Object.freeze({ ERROR: 'error', TIMELINE: 'timeline', FACTS: 'facts', SNAPSHOT: 'snapshot' });
 
 const OUTBOX_VERSION = 1;
 const MAX_SAMPLES = 40;
 const SNAPSHOT_FILE = 'snapshot.json';
-const KIND_ORDER = { error: 0, timeline: 1, snapshot: 2 };
+const KIND_ORDER = { error: 0, timeline: 1, facts: 2, snapshot: 3 };
 
 // Same character rule as tenantTag: a session id from hook input must never steer the path.
 function nameSafe(value) {
@@ -37,6 +37,7 @@ function errorFileName(sessionId, tenantId, payload) {
 function kindOfName(name) {
   if (name.startsWith('error__')) return OUTBOX_KINDS.ERROR;
   if (name.startsWith('timeline__')) return OUTBOX_KINDS.TIMELINE;
+  if (name.startsWith('facts__')) return OUTBOX_KINDS.FACTS;
   if (name === SNAPSHOT_FILE) return OUTBOX_KINDS.SNAPSHOT;
   return null;
 }
@@ -90,7 +91,7 @@ function requireSessionItem(item) {
 // payload, targets and sample are read from `item`; anything else on it is ignored.
 export function enqueueOutbox(key, item) {
   const kind = item == null ? null : item.kind;
-  if (kind !== OUTBOX_KINDS.ERROR && kind !== OUTBOX_KINDS.TIMELINE && kind !== OUTBOX_KINDS.SNAPSHOT) {
+  if (kind !== OUTBOX_KINDS.ERROR && kind !== OUTBOX_KINDS.TIMELINE && kind !== OUTBOX_KINDS.FACTS && kind !== OUTBOX_KINDS.SNAPSHOT) {
     throw new TypeError(`unknown outbox kind: ${kind}`);
   }
   const dir = outboxDir(key);
@@ -117,12 +118,20 @@ export function enqueueOutbox(key, item) {
   requireSessionItem(item);
   const name = kind === OUTBOX_KINDS.ERROR
     ? errorFileName(item.sessionId, tenantId, item.payload)
-    : `timeline__${nameSafe(item.sessionId)}__${tenantTag(tenantId)}.json`;
+    : `${kind}__${nameSafe(item.sessionId)}__${tenantTag(tenantId)}.json`;
+  let payload = item.payload;
+  // A facts pointer replaces the older one, but a SessionEnd's `final` survives a later pointer.
+  if (kind === OUTBOX_KINDS.FACTS && payload.final !== true) {
+    const prior = readJson(path.join(dir, name), null);
+    if (prior != null && prior.kind === OUTBOX_KINDS.FACTS && prior.payload != null && prior.payload.final === true) {
+      payload = Object.assign({}, payload, { final: true });
+    }
+  }
   writeJsonSecure(path.join(dir, name), {
     version: OUTBOX_VERSION,
     kind,
     tenantId,
-    payload: item.payload,
+    payload,
     targets: null,
     samples: null,
     createdAt,
@@ -130,7 +139,7 @@ export function enqueueOutbox(key, item) {
   return name;
 }
 
-// Errors first, then timelines, then the snapshot; by name within a kind. Only `*.json`, so a
+// Errors first, then timelines, then facts pointers, then the snapshot; by name within a kind. Only `*.json`, so a
 // `.tmp`, a claimed `.sending` and a quarantined `.corrupt` are never listed. A file that does
 // not parse, or whose kind does not match its name, is renamed `.corrupt` (pruneStale expires it).
 // A file of a newer version is skipped but left alone: a newer plugin may own it.

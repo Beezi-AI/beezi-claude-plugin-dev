@@ -38,6 +38,13 @@ What it sends, per session and per repository/branch the session touched:
   extension; and the line count of the `CLAUDE.md` the work ran under.
   Past sessions carry the same numbers, after you say yes or, when the workspace owner chose upload
   without asking, after a notice (see [Past sessions](#past-sessions-ask-first-or-upload-without-asking)).
+- **Timeline data** — Beezi builds the working/waiting/idle timeline from what the plugin reads
+  off each transcript line: its time and permission mode, the tool calls it makes (call id and **tool
+  name**), whether a tool result is a declined permission prompt, and plan-mode markers; the
+  **tool name of each permission prompt** shown to you, and the start and end of each subagent. A
+  workspace that hides any kind of name gets MCP and other custom tool names (`mcp__…`) in this data
+  as made-up names (`anon:tool:…`); built-in tool names such as `Bash` or `ExitPlanMode` are sent as
+  they are.
 - **Where the work happened** — the repository's `origin` remote with any credentials stripped, the
   branch name and Beezi task id, and, for work outside a git repository, the folder name
   (`local:<folder>`).
@@ -79,6 +86,9 @@ does not hide are sent as they are:
 - **Computer names** — this machine's hostname.
 - **Accounts** — your Claude account email; the Claude organization name is left out. An email you
   type to link a setup token to your account is hashed too.
+- **Tool names, when any kind is hidden** — MCP and other custom tool names in the timeline data,
+  permission prompts included.
+  The tool-call counts in the usage numbers keep MCP server names as they are.
 
 A made-up name is worked out on this machine from a key the workspace gives it, so the same repo or
 branch always gets the same one, and the real name is not sent once the workspace's setting is
@@ -97,12 +107,14 @@ Beezi never stores it, never sends it to Beezi and never changes or refreshes it
 plan-usage percentages, Beezi reads the Claude sign-in already on this machine: the macOS keychain
 item Claude Code uses, or `.credentials.json` in the Claude config folder. It follows
 `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` the way Claude Code does when
-`CLAUDE_CODE_CUSTOM_OAUTH_URL` is not set. In the desktop app, when that sign-in has expired or is
-missing, Beezi reads with the sign-in the desktop app starts Claude Code with instead
-(`CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_ACCOUNT_UUID` from Claude Code's own process environment:
-`ps` on macOS, `/proc` on Linux; not on Windows, where only the stored sign-in is read). It uses that
-token only when `CLAUDE_CODE_ACCOUNT_UUID` is the same Claude account as the session folder's
-`.claude.json`; otherwise it takes no reading. It is the token the session started with, so a
+`CLAUDE_CODE_CUSTOM_OAUTH_URL` is not set. The desktop app starts Claude Code with its own sign-in
+(`CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_ACCOUNT_UUID` in Claude Code's own process environment:
+`ps` on macOS, `/proc` on Linux, and on Windows one PowerShell run that reads the process's environment
+block and prints only the variables it needs). When that is the same Claude account as the session
+folder's `.claude.json`, Beezi uses its token only when the stored sign-in has expired or is missing.
+When it is another Claude account, Beezi reads that account's usage with the desktop app's token, or,
+when that token may not ask for usage, with one background `claude -p` request as described under
+setup tokens below. It is the token the session started with, so a
 session that outlives it takes no reading until the next session starts. It is used for this usage
 read only. It sends the token only to Anthropic's own usage
 endpoint (`api.anthropic.com`), at most once every 15 minutes per Claude sign-in, for each
@@ -112,11 +124,14 @@ Each reading is saved with the Claude account it was read for: the account id, e
 organization from that sign-in's own `.claude.json`. The plan comes from Beezi's plan record when
 that record names the same Claude account and organization, and otherwise from that `.claude.json`.
 The reading goes to Beezi under exactly that identity. Nothing from another sign-in on the machine
-is added. Sessions that run on an API key, sessions with
+is added, except in a desktop session signed in to another Claude account: its readings, its session
+reports and the account check-in carry the desktop app's account, email, organization and plan, read
+from Claude Code's process environment (on macOS and Linux only when they match the account the hook
+was given). On Windows Beezi keeps those values, never the token, in `state/desktop-session` for up to
+12 hours per Claude Code process. Sessions that run on an API key, sessions with
 `CLAUDE_CODE_CUSTOM_OAUTH_URL` set (for example FedStart, where Claude Code keeps the sign-in under
 another name), and machines whose plan record belongs to a setup key Beezi cannot read take no reading (the
-desktop app is the exception: it always reads the stored sign-in, or its own sign-in for the same
-Claude account as above).
+desktop app is the exception: it always reads the stored sign-in, or its own sign-in as above).
 
 ### Sessions on a setup token
 
@@ -132,7 +147,7 @@ Beezi plugin, while you work. Each request spends one tiny Haiku call against th
 limits. The reading is sent under the key's fingerprint only (first 12 and last 4 characters, and
 the length), with no account, email, organization or plan, and is not stamped onto session reports.
 The desktop app cannot sign in with a setup token, so it always reads the stored sign-in, or its own
-sign-in for the same Claude account when the stored one has expired or is missing. Other
+sign-in as described above. Other
 surfaces on a setup token (the Agent SDK) take no reading.
 
 Two other network requests carry none of the data above:
@@ -287,7 +302,7 @@ The upload of past sessions, run after you answer Upload now, or after the notic
 - On workspaces with live tracking, the offer at `/beezi:login`, in terminal setup and at session start covers only transcripts from **before this machine was linked** (later work was already tracked live). `/beezi:sync` has no link cutoff: it offers every session the server does not already hold in full. Transcripts touched in the last 30 minutes are skipped as probably-open sessions.
 - On platform workspaces, only sessions whose repository is **connected to Beezi** can land; expect some to come back as "repository is not connected to Beezi". Analytics workspaces track every repo.
 - Plan and billing fields (`billing_source`, `subscription_plan`, `rate_limit_tier`) are read from the **current** environment, not from the historical session — an uploaded March session carries today's plan.
-- Session timelines travel inside the backfill chunks themselves, so backfilled sessions carry their activity timeline everywhere. Rate-limit events remain live-tracking-only — audit-mode datasets do not include them.
+- Each backfill chunk carries the start and end of each session's timeline. Once the chunk has landed, the session's timeline data goes to `/sessions/timeline-facts/history` and Beezi builds the timeline from it; a server too old for that gets the timeline inside the chunk, as before. Timeline data that could not be uploaded is owed and retried by the next upload of that workspace; after a re-opened offer, only for sessions in its re-opened places. Rate-limit events remain live-tracking-only — audit-mode datasets do not include them.
 - For manual runs, `node scripts/backfill.mjs --account <key>` without `--accept` counts each workspace's past sessions and prints the summary without sending anything. It still saves each workspace's offer, and remembers a workspace with nothing to offer as settled. The printed `upload-command=` (`--accept <workspace> --offer <token>`) then uploads exactly the sessions that offer counted; if the offer changed since it was printed, nothing is uploaded. `--since` and `--force` are no longer read.
 
 Analytics are otherwise tracked automatically via the session lifecycle hooks, and the history backfill only ever uploads sessions the hooks never saw. On audit-mode workspaces (no live tracking) the hooks stay silent by design: the server refuses live reports there, and the plugin caches that verdict in `~/.beezi/accounts/<key>/tracking.json` from the session-start `whoami`.

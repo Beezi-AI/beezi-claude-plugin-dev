@@ -21,7 +21,8 @@ import { createRepoResolver, emitAllSegments } from './checkpoint-segments.mjs';
 import { buildErrorPayload, writeOutboxItems } from './checkpoint-outbox.mjs';
 import { allowsLiveFor, isTenantDark, readTrackingState } from './tracking.mjs';
 import { readUsageUtilization as _readUsageUtilization } from './usage-utilization.mjs';
-import { readClaudeAccount as _readClaudeAccount } from './claude-account.mjs';
+import { desktopAccount, isOtherAccount, readClaudeAccount as _readClaudeAccount } from './claude-account.mjs';
+import { desktopSession as _desktopSession } from './process-env-token.mjs';
 import { buildIdentityStamp, recordOwnsIdentity } from './identity-stamp.mjs';
 import { hasOauthTokenIdentity } from './oauth-identity.mjs';
 import { oauthTokenEnvWithOsProbe } from './claude-settings-env.mjs';
@@ -52,24 +53,6 @@ function loadState(id) {
 
 function saveState(id, state) {
   writeJsonSecure(path.join(stateDir(), `${id}.json`), state);
-}
-
-// `emitTimeline: 'cadence'` (Stop): deriving the timeline reads and walks the whole transcript, which
-// on a long session costs far more than the segment delta. A Stop computes it when it never has,
-// when the last one is older than TIMELINE_MIN_INTERVAL_MS, or when the transcript is small enough
-// that the whole read is cheap anyway. `emitTimeline: true` (SessionEnd, StopFailure) always does.
-export const TIMELINE_MIN_INTERVAL_MS = 5 * 60 * 1000;
-export const TIMELINE_ALWAYS_BYTES = 8 * 1024 * 1024;
-
-function cadenceTimelineDue(state, transcriptPath, nowMs, alwaysBytes) {
-  const last = state.timelineAt;
-  // A clock that moved backwards must not hold the timeline back until it catches up.
-  if (typeof last !== 'number' || nowMs < last || nowMs - last >= TIMELINE_MIN_INTERVAL_MS) return true;
-  try {
-    return fs.statSync(transcriptPath).size < alwaysBytes;
-  } catch {
-    return true; // unknown size: behave as before
-  }
 }
 
 function sameAnchor(a, b) {
@@ -166,10 +149,10 @@ export function resolveSessionIdentity(state, liveStamp, audit) {
 // sessionErrors is populated only under `mode: 'import'`.
 // `options.sessions` overrides the linked-account lookup.
 //
-// Two modes. A hook (default) takes { emitTimeline?, lockWaitMs? }. The bulk import (/beezi:import)
+// Two modes. A hook (default) takes { emitTimeline?, final?, lockWaitMs? }. The bulk import (/beezi:import)
 // drives this same function per past session with `mode: 'import'` plus { sessions, sink,
 // startCursor? }, which means: no session lock, no state or billing-config writes, API errors
-// collected into sessionErrors, the live-tracking gate skipped, no uploader spawn, no timeline,
+// collected into sessionErrors, the live-tracking gate skipped, no uploader spawn, no facts pointer,
 // and the payloads go to `sink` instead of the disk queue.
 //
 // `startCursor` (/beezi:sync) replaces the whole locally-tracked read position with the server's
@@ -178,7 +161,7 @@ export function resolveSessionIdentity(state, liveStamp, audit) {
 //
 // A hook reads no credential and makes no network call: recipients are the linked account rows
 // (through accountRecipient, so no token and never the row's web-side tenantId), reports go to the
-// queue, and the API errors, the timeline and the usage snapshot go to the outbox (lib/outbox.mjs).
+// queue, and the API errors, the timeline-facts pointer and the usage snapshot go to the outbox (lib/outbox.mjs).
 // The detached background uploader sends both; it is spawned unless the run is an import.
 
 // One checkpoint per session at a time: an async PostToolUse checkpoint can still be running when
@@ -272,7 +255,7 @@ function planTargets(recipients, { sessionId, cwd, options }) {
     if (policyGated && darkGated) return { gated: true, reason: 'no-targets-or-dark' };
     return policyGated ? { gated: true, reason: 'no-targets' } : { gated: true };
   }
-  // One clone per target; `senders` keeps tokenless ones, so the timeline waits for them and the snapshot item names them.
+  // One clone per target; `senders` keeps tokenless ones, so the facts pointer and the snapshot item name them.
   const senders = [];
   for (const p of plans) for (const t of p.targets) senders.push({ ...p.session, tenantId: t });
   const kindMap = privateKinds(plans);
@@ -280,15 +263,15 @@ function planTargets(recipients, { sessionId, cwd, options }) {
 }
 
 // Throws when the delta does; `anchoredWhole` is set only by a whole-file anchored read.
-function readWindow(input, state, { cursor, startCursor, timelineDue, importMode, repoRootOf, branchOf, computeDelta }, deps, transcriptMemo) {
+function readWindow(input, state, { cursor, startCursor, importMode, repoRootOf, branchOf, computeDelta }, deps, transcriptMemo) {
   const { transcript_path, cwd } = input;
   let anchoredWhole = null;
   // Byte-anchored resume. `state.scan` is where the last anchored read of the main transcript
-  // stopped; when it sits at the cursor and nothing in this run needs the whole file, only the
-  // bytes after it are read. A rewritten, truncated or replaced transcript fails the anchor's
-  // validation (null) and the run falls back to a whole-file read — never a garbled window.
+  // stopped; when it sits at the cursor, only the bytes after it are read. A rewritten, truncated
+  // or replaced transcript fails the anchor's validation (null) and the run falls back to a
+  // whole-file read — never a garbled window.
   let anchoredView = null;
-  if (!timelineDue && !importMode && startCursor == null && state.scan != null && state.scan.line === state.cursor) {
+  if (!importMode && startCursor == null && state.scan != null && state.scan.line === state.cursor) {
     try { anchoredView = readTranscriptFrom(transcript_path, state.scan); } catch { anchoredView = null; }
   }
   // The whole-file read, anchored too when that cannot change what the delta sees: with the last
@@ -312,6 +295,13 @@ function readWindow(input, state, { cursor, startCursor, timelineDue, importMode
   return { delta, anchoredView, anchoredWhole };
 }
 
+// The desktop session an earlier checkpoint of this session verified, while the hook still names that
+// account. SessionEnd's detached worker can outlive the claude process desktopSession reads.
+function savedDesktop(state, env) {
+  const hook = desktopAccount(env);
+  return hook == null || state.desktop == null || isOtherAccount(hook, state.desktop) ? null : state.desktop;
+}
+
 function stampFor(state, apiErrorEvents, { importMode }, deps) {
   // Billing is resolved HERE, after the delta, not before it: a credit-balance error in this
   // window is proof the session bills an API key, and that proof has to be in hand before the
@@ -329,10 +319,10 @@ function stampFor(state, apiErrorEvents, { importMode }, deps) {
       billingConfig = recorded;
     }
   }
-  // Resolved HERE, above resolveBilling, and used for the identity stamp below too: both readings
+  // Resolved HERE, once, for both resolveBilling and the identity stamp below: both readings
   // must come from ONE env. resolveBilling's `env` parameter defaults to oauthTokenEnv(process.env),
   // so omitting it silently computed a SECOND, un-probed env — the source could then disagree with
-  // the fingerprint stamped ten lines further down. Passing it explicitly closes that.
+  // the fingerprint stamped further down. Passing it explicitly closes that.
   //
   // Why the probing variant: Claude Code 2.1.251 deletes CLAUDE_CODE_OAUTH_TOKEN from every child
   // environment it builds, so a hook never inherits it however the user set it — process.env alone
@@ -377,7 +367,10 @@ function stampFor(state, apiErrorEvents, { importMode }, deps) {
       processEnvOauthToken: deps.processEnvOauthToken,
     })
     : deps.env;
-  const billingFields = resolveBilling(billingConfig, env);
+  // The verified desktop session, on live runs only: an import stamps past transcripts, not this process's session.
+  const readDesktop = deps.desktopSession == null ? _desktopSession : deps.desktopSession;
+  const verified = importMode ? null : readDesktop(env);
+  const desktop = verified == null && !importMode ? savedDesktop(state, env) : verified;
 
   // Subscription-usage stamp: account-level utilization correlated onto every payload of this
   // checkpoint. Keys are omitted (not null) when unknown. usage_account_uuid is the reading's own
@@ -393,6 +386,11 @@ function stampFor(state, apiErrorEvents, { importMode }, deps) {
   if (!keyInForce) {
     try { utilization = readUtilization(); } catch { utilization = null; }
   }
+  // A desktop session signed in as another account than the reading's carries no usage stamp.
+  if (utilization != null && desktop != null && isOtherAccount(desktop, {
+    accountUuid: utilization.accountUuid,
+    organizationUuid: utilization.identity == null ? null : utilization.identity.organizationUuid,
+  })) utilization = null;
   let claudeAccount = null;
   try { claudeAccount = readAccount(); } catch { claudeAccount = null; }
   // Identity stamp: which vendor account this session runs under, in every shape it can prove —
@@ -403,12 +401,19 @@ function stampFor(state, apiErrorEvents, { importMode }, deps) {
   //
   // Built by lib/identity-stamp.mjs. Only the session report sends it: a usage snapshot carries
   // the identity stored on its own reading.
-  // `env` was resolved above the billing block so both readings share one answer — see there.
+  // `env` was resolved above so the identity and resolveBilling share one answer — see there.
   const sessionIdentity = resolveSessionIdentity(
     state,
-    buildIdentityStamp(claudeAccount, billingConfig, env),
+    buildIdentityStamp(claudeAccount, billingConfig, env, desktop),
     importMode,
   );
+  // The desktop plan rides only on a session whose stamped identity is the desktop account.
+  const stamped = sessionIdentity.identity;
+  const planDesktop = desktop != null
+    && !isOtherAccount(desktop, { accountUuid: stamped.account_uuid, organizationUuid: stamped.account_org_uuid })
+    ? desktop
+    : null;
+  const billingFields = resolveBilling(billingConfig, env, { desktop: planDesktop });
   const usageStamp = {
     ...sessionIdentity.identity,
     ...(utilization
@@ -420,7 +425,7 @@ function stampFor(state, apiErrorEvents, { importMode }, deps) {
         }
       : {}),
   };
-  return { billingFields, usageStamp, sessionIdentity, utilization };
+  return { billingFields, usageStamp, sessionIdentity, utilization, desktop };
 }
 
 async function checkpointBody(input, deps, options, gate) {
@@ -428,9 +433,9 @@ async function checkpointBody(input, deps, options, gate) {
   const importMode = options.mode === 'import';
   const gitImpl = deps.runCache != null ? deps.runCache.git : (deps.gitImpl == null ? git : deps.gitImpl);
   const computeDelta = deps.computeDelta == null ? _computeDelta : deps.computeDelta;
-  // One read and parse per file for the delta, the Task map and the timeline; the audit run passes its per-session memo.
+  // One read and parse per file for the delta and the Task map; the audit run passes its per-session memo.
   // A run's own memo hands out the anchored whole-file view of the main transcript when the delta
-  // took one (see readWindow), so the Task map and the timeline reuse that single read.
+  // took one (see readWindow), so the Task map reuses that single read.
   const baseMemo = deps.transcriptMemo == null ? createTranscriptMemo() : deps.transcriptMemo;
   let anchoredWhole = null;
   const transcriptMemo = deps.transcriptMemo == null
@@ -481,16 +486,12 @@ async function checkpointBody(input, deps, options, gate) {
     resolvedSessionName != null ? resolvedSessionName
     : state.sentSessionName != null ? state.sentSessionName
     : null;
-  // Whether this run derives the whole-session timeline, which needs the whole main transcript.
-  // Decided here, before the delta: a run that computes it reads the whole file once (shared by
-  // the delta, the Task map and the timeline); a run that does not resumes from the byte anchor.
-  const nowMs = deps.now == null ? Date.now() : deps.now();
-  const timelineDue = importMode ? false : options.emitTimeline === 'cadence'
-    ? cadenceTimelineDue(state, transcript_path, nowMs, deps.timelineAlwaysBytes == null ? TIMELINE_ALWAYS_BYTES : deps.timelineAlwaysBytes)
-    : Boolean(options.emitTimeline);
+  // Turn ends (Stop, SessionEnd, StopFailure, pulse) also hand the upload worker a timeline-facts
+  // pointer and the usage snapshot.
+  const emitTimeline = Boolean(options.emitTimeline);
   let read;
   try {
-    read = readWindow(input, state, { cursor, startCursor, timelineDue, importMode, repoRootOf, branchOf, computeDelta }, deps, transcriptMemo);
+    read = readWindow(input, state, { cursor, startCursor, importMode, repoRootOf, branchOf, computeDelta }, deps, transcriptMemo);
   } catch {
     skipped.deltaFailed = true;
     return empty({ skipped });
@@ -500,7 +501,7 @@ async function checkpointBody(input, deps, options, gate) {
   const { nextCursor, apiErrorEvents = [] } = delta;
 
   const stamp = stampFor(state, apiErrorEvents, { importMode }, deps);
-  const { sessionIdentity, utilization } = stamp;
+  const { sessionIdentity, utilization, desktop } = stamp;
 
   const segs = emitAllSegments({
     sessionId: session_id, transcriptPath: transcript_path, cwd, state, startCursor, delta, apiErrorEvents,
@@ -549,6 +550,10 @@ async function checkpointBody(input, deps, options, gate) {
     state.identity = sessionIdentity.record;
     stateDirty = true;
   }
+  if (desktop != null && JSON.stringify(desktop) !== JSON.stringify(state.desktop)) {
+    state.desktop = desktop;
+    stateDirty = true;
+  }
   if (Object.keys(segs.statePatch).length > 0) {
     Object.assign(state, segs.statePatch);
     stateDirty = true;
@@ -586,37 +591,25 @@ async function checkpointBody(input, deps, options, gate) {
     try { saveState(session_id, state); } catch { /* best-effort */ }
   }
   resolver.saveMap();
-  // Only a change from here on (the timeline signature) needs the second save.
-  stateDirty = false;
 
   // Hooks hand the queue to the detached background uploader. Spawned here, right after the cursor
-  // save and before the error, timeline and snapshot outbox writes below, so a hook near its 10 s
+  // save and before the error, facts-pointer and snapshot outbox writes below, so a hook near its 10 s
   // limit still gets the launcher out. The outcome decides whether the late ask at the end runs.
   const spawnUploadWorker = deps.spawnUploadWorker == null ? maybeSpawnUploadWorker : deps.spawnUploadWorker;
   let spawnOutcome = null;
   try { spawnOutcome = spawnUploadWorker(); } catch { spawnOutcome = 'failed'; }
 
-  const out = writeOutboxItems({
+  outboxed = writeOutboxItems({
     sessionId: session_id, transcriptPath: transcript_path, senders, kindMap, apiErrorEvents,
-    timelineDue, utilization, state, transcriptMemo, nowMs,
+    emitTimeline, final: options.final === true, utilization,
   });
-  outboxed = out.outboxed;
-  if (Object.keys(out.statePatch).length > 0) {
-    Object.assign(state, out.statePatch);
-    stateDirty = true;
-  }
 
-  // Second save: the timeline signature is only known once its items are written, which runs after the early save.
-  if (stateDirty) {
-    if (!gate.owned()) return lockLost();
-    try { saveState(session_id, state); } catch { /* best-effort */ }
-  }
   // The state is final: let a waiting Stop/SessionEnd in before the late spawn ask below.
   gate.release();
 
   // The early spawn ran before the outbox was written, and the gate only counts files newer
   // than the last run: a window whose only new work is outbox items found nothing then, and a
-  // worker started early can finish its pass while a large timeline is still being computed
+  // worker started early can finish its pass before this run's items are written
   // (on SessionEnd no later hook of this session would retry). Ask again: a worker still alive
   // makes this a cheap 'running' or 'throttled'. Not when the spawn is failing right now (the
   // next hook retries it). Never an inline flush: no token here.

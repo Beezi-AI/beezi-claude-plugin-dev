@@ -1,4 +1,3 @@
-import { computeSessionTimeline } from './session-timeline.mjs';
 import { enqueueOutbox, OUTBOX_KINDS } from './outbox.mjs';
 import { markPrivate } from './anonymization.mjs';
 
@@ -17,15 +16,13 @@ export function buildErrorPayload(session_id, event) {
   return errorPayload;
 }
 
-// The errors, the timeline and the usage snapshot as outbox items. statePatch may hold timelineAt
-// and sentTimelineSig.
+// The errors, the timeline-facts pointer and the usage snapshot as outbox items. Returns how many were written.
 export function writeOutboxItems({
   sessionId: session_id, transcriptPath: transcript_path, senders, kindMap, apiErrorEvents,
-  timelineDue, utilization, state, transcriptMemo, nowMs,
+  emitTimeline, final, utilization,
 }) {
   // Every target gets its outbox items: enqueueing needs no token.
   let outboxed = 0;
-  const statePatch = {};
   // Each outbox write is guarded, so an error-report problem can't break the checkpoint. This is
   // also the safety net for a StopFailure hook that never fired: the server keys on session+error+minute and both
   // paths stamp the transcript line's timestamp, so the two collapse onto one row.
@@ -40,41 +37,24 @@ export function writeOutboxItems({
     }
   }
 
-  // The activity timeline is whole-session, so it's re-derived from the full transcript and shipped
-  // only at turn-ends (Stop / SessionEnd) — not on the frequent PostToolUse:Bash path. Skip the item
-  // when the derived content is identical to the last one we sent (a Stop with no new activity), so
-  // we don't re-upsert the same growing jsonb every turn. Best-effort: a failure must never break the
-  // checkpoint. A Stop on a large transcript computes it only on a cadence (timelineDue, decided in checkpoint.mjs), and
-  // the snapshot block below follows the same decision.
-  if (timelineDue) {
-    try {
-      const timeline = computeSessionTimeline(transcript_path, session_id, { transcriptMemo });
-      // The cadence clock: when this session's timeline was last derived, posted or not.
-      statePatch.timelineAt = nowMs;
-      if (timeline && (timeline.periods.length > 0 || timeline.subagents.length > 0 || timeline.plan_events.length > 0)) {
-        // The sender list is part of the signature so a newly answered workspace still gets the timeline.
-        const senderSig = senders.map((s) => `${s.key}:${s.tenantId}`).sort().join(',');
-        const sig = `${JSON.stringify(timeline.periods)}|${JSON.stringify(timeline.subagents)}|${JSON.stringify(timeline.plan_events)}|${senderSig}`;
-        if (sig !== state.sentTimelineSig) {
-          // Remembered once every target's item is written, not once it is sent: the worker owns
-          // delivery now. A permanent 4xx there leaves the server on the previous timeline until
-          // this session's timeline changes again (accepted in the plan).
-          let written = true;
-          for (const s of senders) {
-            try {
-              enqueueOutbox(s.key, { kind: OUTBOX_KINDS.TIMELINE, tenantId: s.tenantId, sessionId: session_id, payload: { sessionId: session_id, ...timeline } });
-              outboxed += 1;
-            } catch { written = false; }
-          }
-          if (written) {
-            statePatch.sentTimelineSig = sig;
-          }
-        }
-      }
-    } catch { /* best-effort */ }
+  // The timeline is built from per-line facts the upload worker reads from the transcript itself
+  // (lib/timeline-facts-delivery.mjs); the hook only names the session, once per workspace. The
+  // SessionEnd pointer is `final`: the server builds that session's timeline at once.
+  if (emitTimeline) {
+    for (const s of senders) {
+      try {
+        enqueueOutbox(s.key, {
+          kind: OUTBOX_KINDS.FACTS,
+          tenantId: s.tenantId,
+          sessionId: session_id,
+          payload: { sessionId: session_id, transcriptPath: transcript_path, final },
+        });
+        outboxed += 1;
+      } catch { /* best-effort: the next turn end writes it again */ }
+    }
 
     // Fleet utilization snapshot — deduped by (account, fetchedAt); best-effort like the
-    // timeline. StopFailure also runs with emitTimeline, so a turn that died on a rate-limit
+    // pointer. StopFailure also runs with emitTimeline, so a turn that died on a rate-limit
     // error still ships its snapshot — the moment it matters most.
     if (utilization) {
       // One snapshot item per account: its targets are that account's sender workspaces, and the
@@ -93,5 +73,5 @@ export function writeOutboxItems({
     }
   }
 
-  return { outboxed, statePatch };
+  return outboxed;
 }

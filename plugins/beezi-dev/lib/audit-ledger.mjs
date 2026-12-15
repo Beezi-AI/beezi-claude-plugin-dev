@@ -29,6 +29,7 @@ export function loadLedger(key, identity = null, tenantId = null) {
   // Added after v1 shipped, so a ledger written before it has no such key. Normalised here rather
   // than guarded at every use site.
   if (!raw.unreadable || typeof raw.unreadable !== 'object') raw.unreadable = {};
+  if (!raw.factsPending || typeof raw.factsPending !== 'object') raw.factsPending = {};
   return raw;
 }
 
@@ -38,6 +39,7 @@ function emptyLedger(identity) {
     identity: identity == null ? null : identity,
     sessions: {},
     unreadable: {},
+    factsPending: {},
     complete: false,
     updatedAt: null,
   };
@@ -88,6 +90,25 @@ export function markUnreadable(ledger, sessionId, { at = new Date() } = {}) {
 export function wasUnreadable(ledger, sessionId) {
   const unreadable = ledger == null ? undefined : ledger.unreadable;
   return Object.prototype.hasOwnProperty.call(unreadable == null ? {} : unreadable, sessionId);
+}
+
+// A landed session whose timeline facts the server has not confirmed yet. Kept apart from
+// `sessions` like `unreadable`: the next run uploads only the facts and never re-sends its usage.
+export function markFactsPending(ledger, sessionId, { at = new Date() } = {}) {
+  if (ledger.factsPending == null) ledger.factsPending = {};
+  ledger.factsPending[sessionId] = { at: at.toISOString() };
+  ledger.updatedAt = at.toISOString();
+  return ledger;
+}
+
+export function clearFactsPending(ledger, sessionId) {
+  if (ledger.factsPending != null) delete ledger.factsPending[sessionId];
+  return ledger;
+}
+
+export function isFactsPending(ledger, sessionId) {
+  const pending = ledger == null ? undefined : ledger.factsPending;
+  return Object.prototype.hasOwnProperty.call(pending == null ? {} : pending, sessionId);
 }
 
 // 0600 — the ledger records which projects the user worked on, by session id only, but the file

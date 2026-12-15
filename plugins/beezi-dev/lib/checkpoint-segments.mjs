@@ -281,9 +281,8 @@ export function emitAllSegments({
   // Size and mtime of each agent file, stat'ed BEFORE its last read and saved with its cursor. A
   // finished agent's file never changes again, yet every checkpoint re-parsed it whole; one that
   // matches its saved stat (and has a cursor) is skipped. The stat must be the pre-read one: a stat
-  // taken after the read could cover lines appended after the read and skip them for good. The
-  // timeline does not depend on the skip: it parses an agent file itself when the memo has no
-  // timestamps for it (lib/session-timeline.mjs buildSubagents).
+  // taken after the read could cover lines appended after the read and skip them for good. Agent
+  // spans do not depend on the skip: the facts worker reads agent files itself.
   const agentFiles = startCursor != null || state.agentFiles == null ? {} : Object.assign({}, state.agentFiles);
   let agentFilesDirty = false;
   // Each subagent's display name is the `description` of the Task block that spawned it; join via

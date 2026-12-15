@@ -96,7 +96,7 @@ async function scanWorkspace(row, { tenantId, tenantKey }, { plan, inPlace, nowM
   }
   const offer = offerFromRun({ ...result, plannedSessions }, {
     via: OfferVia.SESSION, engine, tenantId, historyCutoffMs: options.historyCutoffMs, override: false, changedAt,
-    nowIso: new Date(nowMs).toISOString(), active: result.active,
+    nowIso: new Date(nowMs).toISOString(), active: result.active, placeSessionIds: onlySessionIds,
   });
   writeOffer(row.key, tenantKey, offer);
   await recordOfferReady(row.key, tenantKey, { changedAt, token: idsToken(offer.sessionIds) });
