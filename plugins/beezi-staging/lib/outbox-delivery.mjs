@@ -9,10 +9,12 @@ import {
 import { postSessionError as _postSessionError } from './session-error-report.mjs';
 import { postSessionTimeline as _postSessionTimeline } from './session-timeline.mjs';
 import { maybePostUsageSnapshot as _maybePostUsageSnapshot } from './usage-snapshot-report.mjs';
+import { deliverTimelineFacts as _deliverTimelineFacts, factsWithheld } from './timeline-facts-delivery.mjs';
 import { getAuthentication as _getAuthentication } from './token.mjs';
 
-// Sends one account's outbox (lib/outbox.mjs): session errors, session timelines and the usage
-// snapshot the hooks wrote instead of posting. Runs in the upload worker only, with the token the
+// Sends one account's outbox (lib/outbox.mjs): session errors, session timelines, timeline-facts
+// pointers (lib/timeline-facts-delivery.mjs reads and uploads the facts) and the usage snapshot
+// the hooks wrote instead of posting. Runs in the upload worker only, with the token the
 // worker read once for this run. Each item is claimed by rename first, so a hook rewriting it
 // mid-send writes a fresh file that survives and goes out next pass.
 //
@@ -24,10 +26,11 @@ import { getAuthentication as _getAuthentication } from './token.mjs';
 //   already-sent, no-utilization         → sent, removed
 //   missing-fields                       → dropped, removed
 //   any other reason                     → kept
+//   facts withheld for a missing key     → parked: kept, not sent, not a failure
 // A 401, 408 or 429 never deletes an item.
 
-// The longest one POST may take (postJson's default timeout), as checkpoint's POST_BUDGET_MS.
-// Not imported from checkpoint.mjs: this module stays off the hook path's import graph.
+// The longest one POST may take (postJson's default timeout), as upload-queue's POST_BUDGET_MS.
+// Not imported from upload-queue.mjs: this module stays off the hook path's import graph.
 export const OUTBOX_POST_BUDGET_MS = 3000;
 
 // 'sent' | 'dropped' | 'auth' | 'retry'
@@ -55,7 +58,7 @@ function targetsOf(item) {
   return item.targets.filter((t) => t === null || (typeof t === 'string' && t !== ''));
 }
 
-// deliverOutbox(session, deps) -> { sent, dropped, failed }
+// deliverOutbox(session, deps) -> { sent, dropped, failed, parked }
 export async function deliverOutbox(session, deps = {}) {
   const listOutbox = deps.listOutbox == null ? _listOutbox : deps.listOutbox;
   const claimOutbox = deps.claimOutbox == null ? _claimOutbox : deps.claimOutbox;
@@ -64,6 +67,7 @@ export async function deliverOutbox(session, deps = {}) {
   const postSessionError = deps.postSessionError == null ? _postSessionError : deps.postSessionError;
   const postSessionTimeline = deps.postSessionTimeline == null ? _postSessionTimeline : deps.postSessionTimeline;
   const maybePostUsageSnapshot = deps.maybePostUsageSnapshot == null ? _maybePostUsageSnapshot : deps.maybePostUsageSnapshot;
+  const deliverTimelineFacts = deps.deliverTimelineFacts == null ? _deliverTimelineFacts : deps.deliverTimelineFacts;
   const getAuthentication = deps.getAuthentication == null ? _getAuthentication : deps.getAuthentication;
   const now = deps.now == null ? Date.now : deps.now;
   const deadline = deps.deadline == null ? null : deps.deadline;
@@ -71,7 +75,7 @@ export async function deliverOutbox(session, deps = {}) {
   const fetchImpl = deps.fetchImpl;
   const pastDeadline = () => deadline != null && now() + postBudgetMs > deadline;
 
-  const result = { sent: 0, dropped: 0, failed: 0 };
+  const result = { sent: 0, dropped: 0, failed: 0, parked: 0 };
   if (session == null || session.key == null) return result;
   const items = listOutbox(session.key);
   // Nothing can be sent without a token: leave every item where it is, unclaimed.
@@ -159,15 +163,25 @@ export async function deliverOutbox(session, deps = {}) {
     let verdict;
     if (item.kind === OUTBOX_KINDS.SNAPSHOT) {
       verdict = await postSamples(targetsOf(item), samplesOf(item));
+    } else if (item.kind === OUTBOX_KINDS.FACTS) {
+      verdict = factsWithheld(session.key, item, Object.assign({}, current, { tenantId: item.tenantId }))
+        ? 'parked'
+        : await send((s) => deliverTimelineFacts(session.key, item, Object.assign({}, s, { tenantId: item.tenantId }), { fetchImpl, pastDeadline }));
     } else {
       const post = item.kind === OUTBOX_KINDS.ERROR ? postSessionError : postSessionTimeline;
       verdict = await send((s) => post(item.payload, Object.assign({}, s, { tenantId: item.tenantId }), { fetchImpl }));
     }
 
-    if (verdict === 'retry') {
-      result.failed += 1;
+    // A parked pointer waits for a later run with the key: kept like a retry, never counted as failed.
+    if (verdict === 'retry' || verdict === 'parked') {
+      result[verdict === 'retry' ? 'failed' : 'parked'] += 1;
       if (item.kind === OUTBOX_KINDS.SNAPSHOT) keepSnapshot(claimed, entry.filePath, item);
-      else finishOutbox(claimed, entry.filePath, false);
+      else if (finishOutbox(claimed, entry.filePath, false) === 'superseded' && item.kind === OUTBOX_KINDS.FACTS) {
+        // The newer pointer must keep this one's `final`; enqueueOutbox ORs it in.
+        try {
+          enqueueOutbox(session.key, { kind: OUTBOX_KINDS.FACTS, tenantId: item.tenantId, sessionId: item.payload.sessionId, payload: item.payload });
+        } catch { /* best-effort: the session then builds when it is opened */ }
+      }
     } else {
       result[verdict] += 1;
       finishOutbox(claimed, entry.filePath, true);

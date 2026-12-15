@@ -155,7 +155,7 @@ export async function runCostStateScan(deps = {}, options = {}) {
   // A coded TRACKING_DISABLED is also written to tracking.json, which is what closes the loop:
   // cost-state-trigger reads that record and stops spawning this child at all from the next Stop
   // hook onward, instead of rediscovering the same 403 every hour. Branch on the machine-readable
-  // code and never the message, as checkpoint.mjs and audit-flush.mjs do — a code-less 403 (seat
+  // code and never the message, as upload-queue.mjs and audit-flush.mjs do — a code-less 403 (seat
   // revoked, deactivated user) is a different, reversible thing and must not go dark locally.
   const outcomeFor = async (res) => {
     if (res != null && res.status === 403) {

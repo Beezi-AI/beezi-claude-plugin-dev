@@ -77,7 +77,7 @@ function tsOf(line) {
 // EDITOR mode ('normal'/'insert'), NOT the permission mode — reading those never surfaced planning.
 // Neither the change line nor most work lines are timestamped/plan-stamped, so the mode is tracked
 // forward from whichever line last set it.
-function permissionModeOf(line) {
+export function permissionModeOf(line) {
   if (line != null && line.type === 'permission-mode' && typeof line.permissionMode === 'string') {
     return line.permissionMode;
   }
@@ -113,7 +113,7 @@ function startsWithPrefix(content, prefix) {
   }
   return false;
 }
-function isTaskNotification(line) {
+export function isTaskNotification(line) {
   if (line == null || line.type !== 'user') return false;
   return startsWithPrefix(line.message == null ? undefined : line.message.content, TASK_NOTIFICATION_PREFIX);
 }
@@ -182,14 +182,14 @@ function anyTokenStartsWith(tokens, hints) {
   return false;
 }
 
-function isPlanningSkill(skillId) {
+export function isPlanningSkill(skillId) {
   const tokens = leafTokens(skillId);
   if (tokens.length === 0) return false;
   if (anyTokenStartsWith(tokens, PLAN_SKILL_EXCLUSIONS)) return false;
   return anyTokenStartsWith(tokens, PLAN_SKILL_HINTS);
 }
 
-function isExcludedPlanSkill(skillId) {
+export function isExcludedPlanSkill(skillId) {
   return anyTokenStartsWith(leafTokens(skillId), PLAN_SKILL_EXCLUSIONS);
 }
 
@@ -214,7 +214,7 @@ function isHousekeepingPath(filePath) {
 
 // Does this line carry a Skill tool_use, or a typed `/skill` (typedSkillOf), matching `match`? Both are
 // timestamped lines, so unlike the permission-mode change line no forward anchoring is needed.
-function hasSkillMatching(line, match) {
+export function hasSkillMatching(line, match) {
   const typedSkill = typedSkillOf(line);
   if (typedSkill !== null) return match(typedSkill);
   const message = line == null ? undefined : line.message;
@@ -228,7 +228,7 @@ function hasSkillMatching(line, match) {
 
 // { plan, other }: did this line write a matching plan document, and/or edit anything else?
 // A message with parallel tool calls can do both.
-function fileEditsOn(line) {
+export function fileEditsOn(line) {
   const out = { plan: false, other: false };
   const message = line == null ? undefined : line.message;
   const content = message == null ? undefined : message.content;
@@ -250,7 +250,7 @@ function fileEditsOn(line) {
 // Not to be confused with the stream-closed teardown in delta.mjs, which is the opposite fact: it
 // means nobody was there. This one proves the human WAS there and answered — locally after 9 and
 // 95 minutes of deliberation, both charted as idle.
-const PERMISSION_DECLINED_PREFIX = "The user doesn't want to proceed with this tool use";
+export const PERMISSION_DECLINED_PREFIX = "The user doesn't want to proceed with this tool use";
 
 // Map every tool_use id in the transcript to its tool name, so a tool_result can be traced back
 // to the tool that produced it (the result block carries only `tool_use_id`).
@@ -297,7 +297,7 @@ function userDecisionKind(line, toolUseNames) {
 // A genuine user turn-start, as opposed to a tool_result echo (Claude Code writes those as
 // type:'user' too), an interrupt marker, a subagent completion notification, or an injected meta
 // line. The gap BEFORE such a line is time the agent spent waiting on the human.
-function isRealUserPrompt(line) {
+export function isRealUserPrompt(line) {
   if (line == null || line.type !== 'user') return false;
   if (line.isMeta || line.isCompactSummary) return false;
   if (line.toolUseResult !== undefined) return false;
@@ -520,7 +520,7 @@ function buildPeriods(lines, skillPlanIntervals, permissionMarkers) {
 // Does this line carry an assistant `ExitPlanMode` tool_use block? That block marks Claude
 // presenting a finished plan, and it sits on a timestamped line (unlike mode lines). Mirrors the
 // content-block scan inlined in operations.mjs / code-changes.mjs.
-function hasExitPlanMode(line) {
+export function hasExitPlanMode(line) {
   const message = line == null ? undefined : line.message;
   const content = message == null ? undefined : message.content;
   if (!Array.isArray(content)) return false;

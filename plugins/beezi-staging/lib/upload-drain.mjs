@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { acquireOwnedLock } from './single-instance-lock.mjs';
-import { flushQueue as _flushQueue } from './checkpoint.mjs';
+import { flushQueue as _flushQueue } from './upload-queue.mjs';
 import { UPLOAD_LOCK, HEARTBEAT_MS } from './upload-worker.mjs';
 import { queueDir } from './paths.mjs';
 import { parseQueueName } from './queue-order.mjs';

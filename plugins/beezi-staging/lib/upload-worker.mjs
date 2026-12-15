@@ -4,17 +4,18 @@ import path from 'path';
 import { accountsRoot, uploadWorkerFile } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 import { acquireOwnedLock } from './single-instance-lock.mjs';
-import { AUTH_STATES } from './auth-state.mjs';
+import { AUTH_STATES, AUTH_REASONS } from './auth-state.mjs';
 import { logDebug as _logDebug } from './debug-log.mjs';
 
 // The background uploader: one process per Beezi home drains every linked account's queue under
 // the owned lock `upload` (<home>/upload.lock), so hooks only enqueue and hand off.
 //
-// Everything heavy (checkpoint.mjs for flushQueue, token.mjs and sessions.mjs for credentials,
+// Everything heavy (upload-queue.mjs for flushQueue, token.mjs and sessions.mjs for credentials,
 // outbox-delivery.mjs and the snapshot/binding posts) is imported lazily inside runUploadWorker. The spawn gate (upload-trigger.mjs) imports this module
-// on every hook for the status and queue helpers, and checkpoint.mjs imports the gate: a static
-// import of checkpoint.mjs here would make that a cycle and load the whole reporting path into
-// a gate that only needs a few stat calls.
+// on every hook for the status and queue helpers. upload-queue.mjs statically imports UPLOAD_LOCK
+// from this module, so this module must load upload-queue.mjs only through its dynamic
+// loadModules(): a static import here would make a cycle, and would load the whole reporting
+// path into a gate that only needs a few stat calls.
 
 export const UPLOAD_LOCK = 'upload';
 // The lock dir's mtime is touched this often. Far inside LOCK_STALE_MS (10 min), so a live
@@ -33,7 +34,10 @@ export const WORKER_RUN_MS = 270000;
 export const BATCH_UNSUPPORTED_MS = 24 * 60 * 60 * 1000;
 // While another process refreshes a token, the sessions are resolved again after this wait, up to AUTH_RESOLVES times in all.
 export const AUTH_RETRY_MS = 2000;
+// A credential read that timed out (a busy machine, e.g. right after a session ends) is resolved again after this wait.
+export const STORAGE_RETRY_MS = 15000;
 const AUTH_RESOLVES = 3;
+const TIMEOUT_REASONS = [AUTH_REASONS.STORAGE_TIMEOUT, AUTH_REASONS.LOCK_TIMEOUT];
 
 const STATUS_VERSION = 1;
 // A crash (a throw out of the run, an uncaught error in the entrypoint) and a watchdog cut-off
@@ -114,15 +118,15 @@ function count(results, field) {
 }
 
 async function loadModules() {
-  const checkpoint = await import('./checkpoint.mjs');
+  const queue = await import('./upload-queue.mjs');
   const token = await import('./token.mjs');
   const sessions = await import('./sessions.mjs');
   const accounts = await import('./accounts.mjs');
   const delivery = await import('./outbox-delivery.mjs');
   const binding = await import('./installation-binding.mjs');
   return {
-    flushQueue: checkpoint.flushQueue,
-    postBudgetMs: checkpoint.POST_BUDGET_MS,
+    flushQueue: queue.flushQueue,
+    postBudgetMs: queue.POST_BUDGET_MS,
     getAuthentication: token.getAuthentication,
     interactiveWaitMs: token.INTERACTIVE_REFRESH_WAIT_MS,
     linkedSessions: sessions.linkedSessions,
@@ -203,20 +207,23 @@ export async function runUploadWorker(deps = {}) {
       // Nobody is waiting on this process, so credential reads get the interactive caps: the
       // longer store-read timeout and a refresh that may wait on another holder's lock.
       let refreshSeen = false;
+      let timeoutSeen = false;
       const interactiveAuth = async (d, o) => {
         const auth = await getAuthentication(d, Object.assign({}, o, { waitMs: mods.interactiveWaitMs }));
         if (auth != null && auth.authState === AUTH_STATES.REFRESHING) refreshSeen = true;
+        if (auth != null && auth.authState === AUTH_STATES.UNAVAILABLE && TIMEOUT_REASONS.indexOf(auth.reason) !== -1) timeoutSeen = true;
         return auth;
       };
       let sessions = [];
       for (let resolves = 1; ; resolves += 1) {
         refreshSeen = false;
+        timeoutSeen = false;
         try {
           sessions = await linkedSessions({ getAuthentication: interactiveAuth });
         } catch { sessions = []; }
         sessions = (Array.isArray(sessions) ? sessions : []).filter((s) => s != null && s.token);
-        if (sessions.length > 0 || !refreshSeen || resolves >= AUTH_RESOLVES) break;
-        await sleep(AUTH_RETRY_MS);
+        if (sessions.length > 0 || !(refreshSeen || timeoutSeen) || resolves >= AUTH_RESOLVES) break;
+        await sleep(refreshSeen ? AUTH_RETRY_MS : STORAGE_RETRY_MS);
       }
 
       if (sessions.length === 0) {

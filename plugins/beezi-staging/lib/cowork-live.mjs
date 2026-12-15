@@ -6,11 +6,11 @@ import { fileURLToPath } from 'url';
 import { beeziHome, accountsIndexFile } from './paths.mjs';
 import { readJson, writeJsonSecure } from './fs-store.mjs';
 import { readTrackingState, isLiveTrackingAllowed } from './tracking.mjs';
-import { getCoworkCacheFingerprint } from './cowork-cache.mjs';
+import { getCoworkCacheFingerprint, lastCoworkCacheWriteMs } from './cowork-cache.mjs';
 import { runCoworkSync } from './cowork-sync.mjs';
 import { spawnDetached } from './background-spawn.mjs';
 
-const POLL_MS = 5000, SCAN_MS = 15000, PROCESS_MS = 30000;
+const POLL_MS = 5000, SCAN_MS = 15000, PROCESS_MS = 30000, DESKTOP_IDLE_MS = 24 * 60 * 60 * 1000;
 export const liveStateFile = () => path.join(beeziHome(), 'cowork-live.json');
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'cowork-live.mjs');
 
@@ -62,6 +62,7 @@ export function maybeSpawnCoworkLive(deps = {}) {
   // Starts nothing under the terminal setup wizard; the next session start spawns the worker.
   if (env.BEEZI_SETUP === '1') return false;
   const eligible = deps.eligible == null ? eligibleCoworkAccounts : deps.eligible;
+  const lastCacheWrite = deps.lastCacheWrite == null ? lastCoworkCacheWriteMs : deps.lastCacheWrite;
   const read = deps.readState == null ? () => readJson(liveStateFile(), null) : deps.readState;
   const write = deps.writeState == null ? (value) => writeJsonSecure(liveStateFile(), value) : deps.writeState;
   const spawn = deps.spawn == null ? spawnDetached : deps.spawn;
@@ -71,6 +72,10 @@ export function maybeSpawnCoworkLive(deps = {}) {
     const stamp = now(), prior = read() || {};
     if (prior.state === 'running' && stamp >= prior.heartbeatAt && stamp - prior.heartbeatAt < 30000) return false;
     if (typeof prior.attemptedAt === 'number' && stamp >= prior.attemptedAt && stamp - prior.attemptedAt < 60000) return false;
+    // Desktop unused for a day, or not installed: skip without stamping an attempt. The hourly
+    // cost-state sync still scans the cache, and the next fresh Desktop write starts the worker.
+    const lastWrite = lastCacheWrite();
+    if (lastWrite == null || stamp - lastWrite > DESKTOP_IDLE_MS) return false;
     write({ ...prior, attemptedAt: stamp });
     return spawn(SCRIPT) === true;
   } catch { return false; }

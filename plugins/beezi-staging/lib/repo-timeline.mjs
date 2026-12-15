@@ -69,7 +69,8 @@ export function extractPathSignal(line, cwd) {
 // (authoritative — handles subdirs/worktrees/submodules), then the persisted known-root map
 // (longest-prefix), then a filesystem walk-up. The last two rescue git false-nulls (git not on
 // PATH, 5s timeout, Windows dubious-ownership) where the dir genuinely is inside a repo.
-// With `gitRoots` (history runs only), fastRepoRoot answers first with one rev-parse per repo root.
+// With `gitRoots` (every checkpoint passes one: a fresh Map per run, or the history run's shared
+// one), fastRepoRoot answers first with one rev-parse per repo root.
 // Returns null when `dir` is falsy or no layer resolves a root.
 export function resolveRepoRoot(gitImpl, dir, cache, map = null, gitRoots = null) {
   if (!dir) return null;

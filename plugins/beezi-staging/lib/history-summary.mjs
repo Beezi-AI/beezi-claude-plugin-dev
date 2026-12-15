@@ -419,6 +419,7 @@ function printUploadResult(result, engine, { via, workspace }) {
   if (result.candidates === 0) {
     if (result.pendingLive > 0) return 0;
     console.log(`✓ Beezi: nothing new to upload${result.alreadyImported > 0 ? ` (${plural(result.alreadyImported, 'session')} already uploaded)` : ''}.`);
+    printTimelinesPending(result);
     return 0;
   }
   if ((result.reportsFailed > 0 || result.costStatesFailed > 0) && result.sessionsImported === 0) return printStopped(result);
@@ -428,8 +429,10 @@ function printUploadResult(result, engine, { via, workspace }) {
     console.log(`  Note: ${plural(result.plannedReports, 'report')} sent, ${result.reportsStored} stored and ${result.reportsSkipped} skipped by the server.`);
   }
   if (result.timelines > 0) console.log(`  ${plural(result.timelines, 'session timeline')} attached.`);
-  // timelinesDropped is a subset of the offered-minus-attached gap, so one stanza covers both.
-  const notAttached = result.timelinesOffered - result.timelines;
+  // timelinesDropped is a subset of the offered-minus-attached gap, so one stanza covers both. A session the
+  // server skipped holds no row to attach to, so it is not counted as missing.
+  const pendingOffered = result.timelinesPendingOffered == null ? 0 : result.timelinesPendingOffered;
+  const notAttached = result.timelinesOffered - result.timelines - (result.timelinesSkipped == null ? 0 : result.timelinesSkipped) - pendingOffered;
   if (notAttached > 0) {
     console.log(
       `  ${plural(notAttached, 'session timeline')} could not be attached` +
@@ -437,9 +440,15 @@ function printUploadResult(result, engine, { via, workspace }) {
         ' — the usage itself was uploaded.',
     );
   }
+  printTimelinesPending(result);
   if (engine === OfferEngine.BACKFILL && !result.followupsAllowed) console.log('  Rate-limit events are not collected in audit mode.');
   console.log('  Plan and billing details reflect your current setup, not the plan you were on at the time.');
   return 0;
+}
+
+// The workspace's owed session timelines, retried by its next run that uploads anything.
+function printTimelinesPending(result) {
+  if (result.timelinesPending > 0) console.log(`  ${plural(result.timelinesPending, 'session timeline')} will upload with your next sync that finds new sessions.`);
 }
 
 // /beezi:sync's answer when a workspace has nothing to offer, and how many sessions are still open.
@@ -487,7 +496,10 @@ export async function countWorkspace(row, tenantId, ctx, deps = {}) {
   if (ctx.via === OfferVia.SYNC) printPendingLive(result);
   // An offer file still on disk may be a question waiting for its answer, so a run that offers nothing leaves it.
   if (planned.length === 0) {
-    if (ctx.via === OfferVia.SYNC && !(result.pendingLive > 0)) printNothingNew(result.active);
+    if (ctx.via === OfferVia.SYNC && !(result.pendingLive > 0)) {
+      printNothingNew(result.active);
+      printTimelinesPending(result);
+    }
     // Sessions held back for their queued live reports are still to come, so nothing settles yet.
     if (result.active === 0 && !(result.pendingLive > 0)) await recordOfferSettled(row.key, tenantKey, { changedAt, handled: offerStateOf(row, tenantId).reopen });
     return { offer: null, status: 0 };

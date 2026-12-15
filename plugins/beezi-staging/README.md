@@ -38,6 +38,13 @@ What it sends, per session and per repository/branch the session touched:
   extension; and the line count of the `CLAUDE.md` the work ran under.
   Past sessions carry the same numbers, after you say yes or, when the workspace owner chose upload
   without asking, after a notice (see [Past sessions](#past-sessions-ask-first-or-upload-without-asking)).
+- **Timeline data** — Beezi builds the working/waiting/idle timeline from what the plugin reads
+  off each transcript line: its time and permission mode, the tool calls it makes (call id and **tool
+  name**), whether a tool result is a declined permission prompt, and plan-mode markers; the
+  **tool name of each permission prompt** shown to you, and the start and end of each subagent. A
+  workspace that hides any kind of name gets MCP and other custom tool names (`mcp__…`) in this data
+  as made-up names (`anon:tool:…`); built-in tool names such as `Bash` or `ExitPlanMode` are sent as
+  they are.
 - **Where the work happened** — the repository's `origin` remote with any credentials stripped, the
   branch name and Beezi task id, and, for work outside a git repository, the folder name
   (`local:<folder>`).
@@ -79,6 +86,9 @@ does not hide are sent as they are:
 - **Computer names** — this machine's hostname.
 - **Accounts** — your Claude account email; the Claude organization name is left out. An email you
   type to link a setup token to your account is hashed too.
+- **Tool names, when any kind is hidden** — MCP and other custom tool names in the timeline data,
+  permission prompts included.
+  The tool-call counts in the usage numbers keep MCP server names as they are.
 
 A made-up name is worked out on this machine from a key the workspace gives it, so the same repo or
 branch always gets the same one, and the real name is not sent once the workspace's setting is
@@ -292,7 +302,7 @@ The upload of past sessions, run after you answer Upload now, or after the notic
 - On workspaces with live tracking, the offer at `/beezi:login`, in terminal setup and at session start covers only transcripts from **before this machine was linked** (later work was already tracked live). `/beezi:sync` has no link cutoff: it offers every session the server does not already hold in full. Transcripts touched in the last 30 minutes are skipped as probably-open sessions.
 - On platform workspaces, only sessions whose repository is **connected to Beezi** can land; expect some to come back as "repository is not connected to Beezi". Analytics workspaces track every repo.
 - Plan and billing fields (`billing_source`, `subscription_plan`, `rate_limit_tier`) are read from the **current** environment, not from the historical session — an uploaded March session carries today's plan.
-- Session timelines travel inside the backfill chunks themselves, so backfilled sessions carry their activity timeline everywhere. Rate-limit events remain live-tracking-only — audit-mode datasets do not include them.
+- Each backfill chunk carries the start and end of each session's timeline. Once the chunk has landed, the session's timeline data goes to `/sessions/timeline-facts/history` and Beezi builds the timeline from it; a server too old for that gets the timeline inside the chunk, as before. Timeline data that could not be uploaded is owed and retried by the next upload of that workspace; after a re-opened offer, only for sessions in its re-opened places. Rate-limit events remain live-tracking-only — audit-mode datasets do not include them.
 - For manual runs, `node scripts/backfill.mjs --account <key>` without `--accept` counts each workspace's past sessions and prints the summary without sending anything. It still saves each workspace's offer, and remembers a workspace with nothing to offer as settled. The printed `upload-command=` (`--accept <workspace> --offer <token>`) then uploads exactly the sessions that offer counted; if the offer changed since it was printed, nothing is uploaded. `--since` and `--force` are no longer read.
 
 Analytics are otherwise tracked automatically via the session lifecycle hooks, and the history backfill only ever uploads sessions the hooks never saw. On audit-mode workspaces (no live tracking) the hooks stay silent by design: the server refuses live reports there, and the plugin caches that verdict in `~/.beezi/accounts/<key>/tracking.json` from the session-start `whoami`.
@@ -376,7 +386,7 @@ npm test   # runs node --test (Node built-in runner, no jest); no install/build 
 
 ## Cached Cowork sessions
 
-Beezi also reads Claude Desktop's local Cowork conversation cache on Windows and macOS. `/beezi:sync` imports cached sessions using Claude's final cumulative model usage, including auxiliary models, and starts a live host worker. Successful login and `SessionStart`/`Stop` also start it. After updating/reloading the plugin, run `/beezi:sync` once on the machine running Desktop to start live tracking without another Code session.
+Beezi also reads Claude Desktop's local Cowork conversation cache on Windows and macOS. `/beezi:sync` imports cached sessions using Claude's final cumulative model usage, including auxiliary models, and starts a live host worker. Successful login and `SessionStart`/`Stop` also start it, but only when a file in Desktop's Cowork cache changed in the last 24 hours: on a machine without Desktop, or where Desktop sat unused for a day, no worker starts, and the hourly import still picks up anything cached. After updating/reloading the plugin, run `/beezi:sync` once on the machine running Desktop to start live tracking without another Code session.
 
 The live worker continues independently while Claude Desktop is open, including while Cowork is idle. It checks cache metadata every 5 seconds and parses changed data at most once every 15 seconds. Completed-turn cumulative results are eligible immediately; there is no 30-minute delay on this live path. Updates normally arrive within one polling/scan interval after Desktop caches a completed result, plus network time. This is completed-turn tracking, not a streaming token meter: active partial messages are not reliable cost totals. Unchanged accepted snapshots are not resent; transient cache/auth/network failures retry with backoff from 15 seconds to 5 minutes.
 

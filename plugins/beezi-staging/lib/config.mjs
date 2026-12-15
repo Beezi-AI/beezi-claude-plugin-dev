@@ -44,6 +44,9 @@ export const ENDPOINTS = Object.freeze({
   sessionsCostState: "/sessions/cost-state",
   sessionErrors: "/sessions/errors",
   sessionsTimeline: "/sessions/timeline",
+  // Per-line timeline facts the server builds the timeline from; /history is the sync/backfill twin.
+  sessionsTimelineFacts: "/sessions/timeline-facts",
+  sessionsTimelineFactsHistory: "/sessions/timeline-facts/history",
   reposStatus: "/repos/status",
   whoami: "/me/claude-code/whoami",
   machine: "/me/claude-code/machine",

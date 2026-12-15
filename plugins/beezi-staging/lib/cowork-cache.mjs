@@ -30,6 +30,21 @@ export function getCoworkCacheFingerprint(options = {}) {
   }
   return stamps.length ? crypto.createHash('sha256').update(JSON.stringify(stamps)).digest('hex') : null;
 }
+// Newest file time in Desktop's Cowork cache, or null when no root holds one. A stat-only probe
+// cheap enough for hooks: no CURRENT/manifest checks, a racing write only moves the time forward.
+export function lastCoworkCacheWriteMs(options = {}) {
+  const roots = options.roots || discoverCoworkRoots(options);
+  let latest = null;
+  for (const root of roots) {
+    const dir = path.join(root, 'IndexedDB', 'https_claude.ai_0.indexeddb.leveldb');
+    let names;
+    try { names = fs.readdirSync(dir); } catch (_) { continue; }
+    for (const name of names) {
+      try { const ms = fs.statSync(path.join(dir, name)).mtimeMs; if (latest == null || ms > latest) latest = ms; } catch (_) { /* Removed mid-scan by compaction. */ }
+    }
+  }
+  return latest;
+}
 export function discoverCoworkRoots(options = {}) {
   const platform = options.platform || process.platform, env = options.env || process.env, home = options.home || os.homedir();
   const roots = [];

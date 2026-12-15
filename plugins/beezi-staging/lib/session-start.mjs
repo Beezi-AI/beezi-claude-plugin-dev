@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getAccessToken as _getAccessToken, getAuthentication as _getAuthentication } from './token.mjs';
-import { flushUnderUploadLock } from './checkpoint.mjs';
+import { flushUnderUploadLock } from './upload-queue.mjs';
 import { maybeSpawnUploadWorker } from './upload-trigger.mjs';
 import { hookDeadline } from './hook-budget.mjs';
 import { git as _git, resolveOriginRemote } from './git.mjs';
@@ -9,7 +9,8 @@ import { resolveRepoRoot } from './repo-timeline.mjs';
 import {
   loadRepoMap,
   saveRepoMap,
-  upsertRoot,
+  upsertRootIfChanged,
+  rootKey,
   pruneRepoMap,
   originFromGitConfig,
 } from './repo-map.mjs';
@@ -22,7 +23,11 @@ import { resolveFetch } from './fetch-compat.mjs';
 import { whoami, probeIdentity, PROBE_OUTCOMES } from './whoami.mjs';
 import { AUTH_STATES, AUTH_REASONS } from './auth-state.mjs';
 import { authNotice, FORBIDDEN_NOTICE, UPGRADE_RESTART_NOTICE } from './auth-messages.mjs';
-import { takeUpgradeNotice as _takeUpgradeNotice } from './auth-markers.mjs';
+import {
+  takeUpgradeNotice as _takeUpgradeNotice,
+  markLinkRejected as _markLinkRejected,
+  clearLinkRejected as _clearLinkRejected,
+} from './auth-markers.mjs';
 import { recordAuthResult as _recordAuthResult } from './telemetry-auth.mjs';
 import { DIAGNOSTIC_SOURCES } from './telemetry-codes.mjs';
 import { listAccounts, updateAccount, getDefaultKey } from './accounts.mjs';
@@ -115,13 +120,21 @@ export function initSessionState(sessionId, { cwd = null, transcriptPath = null 
   writeJsonSecure(p, state);
 }
 
+// How long discoverRepos may spend resolving child repos not yet in the map, so a first start in
+// a folder of many repos stays well inside the 10 s hook kill.
+export const DISCOVER_BUDGET_MS = 1500;
+
 // Pre-warm the persisted repo-map at session start so the checkpoint hot path resolves most dirs
 // without shelling git. Resolves the launch cwd's root+origin; when the launch cwd is itself a
 // non-repo parent (e.g. a multi-repo workspace folder), shallow-scans its immediate children (one
-// level) for a .git and maps each child repo. Best-effort; never throws. Returns the (possibly
-// mutated) map plus a dirty flag.
+// level) for a .git. A child already in the map is skipped without git; a new child is resolved
+// through git (origin from `git remote get-url`, config parse only as fallback) until
+// DISCOVER_BUDGET_MS has passed since the scan began; the rest are mapped on a later start. Best-effort; never throws. Returns the (possibly mutated) map plus a dirty flag that
+// is true only when an entry was added or its origin changed, so an unchanged map is not rewritten.
 export function discoverRepos(cwd, gitImpl, map, deps = {}) {
   const fsImpl = deps.fs == null ? fs : deps.fs;
+  const now = deps.now == null ? Date.now : deps.now;
+  const start = now();
   let dirty = false;
   if (!cwd) return { map, dirty };
   const cache = new Map();
@@ -129,8 +142,7 @@ export function discoverRepos(cwd, gitImpl, map, deps = {}) {
     if (!root) return;
     let origin = resolveOriginRemote(gitImpl, root);
     if (origin == null) origin = originFromGitConfig(root);
-    upsertRoot(map, root, origin);
-    dirty = true;
+    if (upsertRootIfChanged(map, root, origin)) dirty = true;
   };
 
   const launchRoot = resolveRepoRoot(gitImpl, cwd, cache, map);
@@ -139,12 +151,28 @@ export function discoverRepos(cwd, gitImpl, map, deps = {}) {
   } else {
     let entries;
     try { entries = fsImpl.readdirSync(cwd, { withFileTypes: true }); } catch { entries = []; }
+    // Exact roots only (key → stored origin): a child nested in (or linked into) a mapped repo is still a repo of its own.
+    const roots = map.roots == null ? {} : map.roots;
+    const known = new Map(Object.keys(roots).map((k) => [rootKey(k), roots[k] == null ? null : roots[k].origin]));
+    // Known, unless it was stored without an origin and its config names one now.
+    const isKnown = (dir) => {
+      const key = rootKey(dir);
+      if (!known.has(key)) return false;
+      return known.get(key) != null || originFromGitConfig(dir) == null;
+    };
+    const realpath = fsImpl.realpathSync == null ? fs.realpathSync.native : (fsImpl.realpathSync.native || fsImpl.realpathSync);
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const child = path.join(cwd, entry.name);
       try {
         if (!fsImpl.existsSync(path.join(child, '.git'))) continue;
       } catch { continue; }
+      if (isKnown(child)) continue;
+      // git stores the real path; a link or a win32 8.3 short name spells the same child differently.
+      let real = null;
+      try { real = realpath(child); } catch { /* unreadable: resolve it through git below */ }
+      if (real != null && isKnown(real)) continue;
+      if (now() - start >= DISCOVER_BUDGET_MS) break;
       const childRoot = resolveRepoRoot(gitImpl, child, cache, map);
       recordRoot(childRoot == null ? child : childRoot);
     }
@@ -215,6 +243,8 @@ export async function runSessionStart(input, deps = {}) {
     ? deps.getAuthentication
     : (deps.getAccessToken == null ? _getAuthentication : ((d, o) => authFromToken(getAccessToken, d, o)));
   const takeUpgradeNotice = deps.takeUpgradeNotice == null ? _takeUpgradeNotice : deps.takeUpgradeNotice;
+  const markLinkRejected = deps.markLinkRejected == null ? _markLinkRejected : deps.markLinkRejected;
+  const clearLinkRejected = deps.clearLinkRejected == null ? _clearLinkRejected : deps.clearLinkRejected;
   const recordAuthResultImpl = deps.recordAuthResult == null ? _recordAuthResult : deps.recordAuthResult;
   const fetchImpl = deps.fetchImpl == null ? resolveFetch() : deps.fetchImpl;
   const gitImpl = deps.gitImpl == null ? _git : deps.gitImpl;
@@ -286,6 +316,7 @@ export async function runSessionStart(input, deps = {}) {
       session = { ...session, token: retry.accessToken, clientId: retry.clientId == null ? session.clientId : retry.clientId };
       probe = await probeToken(session, fetchImpl);
       if (probe.outcome === PROBE_OUTCOMES.UNAUTHORIZED) {
+        try { markLinkRejected(row.key, Date.now()); } catch { /* best-effort */ }
         warn('⚠ Beezi: this machine’s link was rejected — analytics are NOT being tracked. Run /beezi:login to authorize it again.');
         return null;
       }
@@ -294,6 +325,10 @@ export async function runSessionStart(input, deps = {}) {
       recordAuthResultImpl({ authState: AUTH_STATES.UNAVAILABLE, reason: AUTH_REASONS.FORBIDDEN }, { source: DIAGNOSTIC_SOURCES.SESSION_START, account: row.key });
       warn(FORBIDDEN_NOTICE);
       return null;
+    }
+    // A verdict that the link works; an UNAVAILABLE probe says nothing, so it never clears.
+    if (probe.outcome === PROBE_OUTCOMES.AUTHENTICATED) {
+      try { clearLinkRejected(row.key); } catch { /* best-effort */ }
     }
     if (probe.outcome === PROBE_OUTCOMES.UNAVAILABLE && probe.reason != null) {
       recordAuthResultImpl({ authState: AUTH_STATES.UNAVAILABLE, reason: probe.reason }, { source: DIAGNOSTIC_SOURCES.SESSION_START, account: row.key });

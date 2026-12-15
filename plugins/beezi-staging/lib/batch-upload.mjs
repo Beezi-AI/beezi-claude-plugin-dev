@@ -1,4 +1,4 @@
-// Reading /sessions/report-batch answers. The sending lives in checkpoint.mjs's flushQueue.
+// Reading /sessions/report-batch answers. The sending lives in upload-queue.mjs's flushQueue.
 //
 // A batch answer deletes queue files, so only an answer read in full counts: any HTTP 2xx, JSON, and a
 // `results` array with exactly one known status per report sent. Anything else is null, and the

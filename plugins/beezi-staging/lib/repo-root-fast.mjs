@@ -5,7 +5,7 @@ import path from 'path';
 export const FAILED = Symbol('FAILED');
 
 // Env vars that change where git's repository discovery starts, stops or looks.
-const DISCOVERY_ENV = [
+export const DISCOVERY_ENV = [
   'GIT_DIR',
   'GIT_WORK_TREE',
   'GIT_CEILING_DIRECTORIES',
@@ -13,7 +13,18 @@ const DISCOVERY_ENV = [
   'GIT_COMMON_DIR',
 ];
 
-function exists(lstatSync, p) {
+// True when any of DISCOVERY_ENV is set: git may then answer for a repository other than the checkout's own.
+export function discoveryEnvSet(env) {
+  return DISCOVERY_ENV.some((key) => env[key] !== undefined);
+}
+
+// True when `root` is an answer git itself gave fastRepoRoot this run (never a guess or a failure).
+export function gitAnsweredRoot(gitRoots, root) {
+  for (const v of gitRoots.values()) if (v === root) return true;
+  return false;
+}
+
+export function exists(lstatSync, p) {
   try {
     lstatSync(p);
     return true;
@@ -67,9 +78,7 @@ export function fastRepoRoot(gitImpl, dir, gitRoots, deps = {}) {
     lstatSync = fs.lstatSync,
     platform = process.platform,
   } = deps;
-  for (const key of DISCOVERY_ENV) {
-    if (env[key] !== undefined) return undefined;
-  }
+  if (discoveryEnvSet(env)) return undefined;
   const root = candidateRoot(dir, realpath, statSync, lstatSync, platform);
   if (root === null) return undefined;
   if (gitRoots.has(root)) {

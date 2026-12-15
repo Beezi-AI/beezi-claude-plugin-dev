@@ -7,11 +7,10 @@ import { DIAGNOSTIC_SOURCES } from '../lib/telemetry-codes.mjs';
 
 const input = readHookInput();
 if (!input) process.exit(0);
-// Turn-end: the segment checkpoint, plus the whole-session activity timeline on its cadence (every
-// Stop for a small transcript, at most every 5 minutes for a large one; SessionEnd always sends it).
+// Turn-end: the segment checkpoint, plus the timeline-facts pointer and the usage snapshot.
 runHook(DIAGNOSTIC_SOURCES.STOP, async () => {
   const mod = await importHookModule('./checkpoint.mjs');
-  if (mod != null) await mod.runCheckpoint(input, {}, { emitTimeline: 'cadence', lockWaitMs: mod.CHECKPOINT_LOCK_WAIT_MS, backgroundFlush: true, localOnly: true });
+  if (mod != null) await mod.runCheckpoint(input, {}, { emitTimeline: true, lockWaitMs: mod.CHECKPOINT_LOCK_WAIT_MS });
   // The project-scope plugins of this folder, for the hourly snapshot the child below sends.
   recordProjectPlugins(input.cwd);
   // Last, and deliberately not awaited beyond the spawn call itself: the child is detached and

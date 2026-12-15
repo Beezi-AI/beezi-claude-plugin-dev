@@ -1,11 +1,9 @@
 import { scanTranscriptTail } from './transcript-reader.mjs';
-import { linkedSessions as _linkedSessions, accountRecipient } from './sessions.mjs';
-import { listAccounts as _listAccounts, AccountStatus } from './accounts.mjs';
+import { linkedRecipients } from './sessions.mjs';
+import { listAccounts as _listAccounts } from './accounts.mjs';
 import { enqueueOutbox, OUTBOX_KINDS } from './outbox.mjs';
 import { maybeSpawnUploadWorker } from './upload-trigger.mjs';
-import { postSessionError } from './session-error-report.mjs';
 import { allowsLiveFor, readTrackingState } from './tracking.mjs';
-import { resolveFetch } from './fetch-compat.mjs';
 import { readSessionWorkspace, expandTargets, resolveTargets } from './workspace.mjs';
 import { createTranscriptMemo as _createTranscriptMemo } from './transcript-memo.mjs';
 import { CHECKPOINT_LOCK_WAIT_MS } from './single-instance-lock.mjs';
@@ -89,16 +87,13 @@ function truncate(s, n = 1000) {
 // Reports a StopFailure to Beezi so it can be attached to the session. Fire-and-forget:
 // StopFailure ignores hook output/exit, so any failure here is swallowed by the caller.
 //
-// `deps.localOnly` (the hook): no credential read and no POST. The targets come from the linked
-// account rows through accountRecipient (never the row's web-side tenantId), and each target's
-// error becomes an outbox item the upload worker sends. -> { reported: false, outboxed }.
+// No credential read and no POST. The targets come from the linked account rows through
+// accountRecipient (never the row's web-side tenantId), and each target's error becomes an outbox
+// item the upload worker sends. -> { reported: false, outboxed }.
 export async function reportSessionError(input, deps = {}) {
-  const localOnly = deps.localOnly === true;
-  const fetchImpl = localOnly ? null : (deps.fetchImpl == null ? resolveFetch() : deps.fetchImpl);
   const now = deps.now == null ? () => new Date() : deps.now;
-  const getSessions = deps.linkedSessions == null ? _linkedSessions : deps.linkedSessions;
   const listAccounts = deps.listAccounts == null ? _listAccounts : deps.listAccounts;
-  // /sessions/errors carries the same tracking gate as /sessions/report — this path posts
+  // /sessions/errors carries the same tracking gate as /sessions/report — this path writes
   // outside runCheckpoint, so each account needs its own check or a dark tenant 403s on every failure.
   const isAllowed = deps.isLiveTrackingAllowedImpl == null
     ? ((s) => allowsLiveFor(s, readTrackingState(s.key)))
@@ -111,17 +106,9 @@ export async function reportSessionError(input, deps = {}) {
   if (error == null) error = input == null ? undefined : input.error_type;
   if (!sessionId || !error) return { reported: false, reason: 'missing-fields' };
 
-  let all;
-  if (localOnly) {
-    let rows = [];
-    try { rows = await listAccounts(deps); } catch { rows = []; }
-    all = (rows || [])
-      .filter((row) => row != null && row.status === AccountStatus.LINKED)
-      .map(accountRecipient);
-  } else {
-    // deps.sessions lets a caller share one linkedSessions() result with runCheckpoint.
-    all = deps.sessions == null ? await getSessions(deps).catch(() => []) : deps.sessions;
-  }
+  let rows = [];
+  try { rows = await listAccounts(deps); } catch { rows = []; }
+  const all = linkedRecipients(rows);
   let workspaceState = null;
   try { workspaceState = readSessionWorkspace(sessionId); } catch { /* best-effort */ }
   // One clone per target workspace; an account with none left is skipped.
@@ -148,25 +135,21 @@ export async function reportSessionError(input, deps = {}) {
   // Same line, same exact reset as the checkpoint's scan: the server's row key uses resetsAt when
   // there is one, so both paths must send it or one event becomes two rows.
   if (context.resetsAt != null) payload.resetsAt = context.resetsAt;
-  if (localOnly) {
-    let outboxed = 0;
-    // Marked with the kinds the targets hide now, as queued reports are, for the worker's later send.
-    const marked = markPrivate(payload, privateKinds(sessions.map((s) => ({ session: s, targets: [s.tenantId], hold: [] }))));
-    for (const s of sessions) {
-      try {
-        enqueueOutbox(s.key, { kind: OUTBOX_KINDS.ERROR, tenantId: s.tenantId, sessionId, payload: marked });
-        outboxed += 1;
-      } catch { /* best-effort, as the POST was */ }
-    }
-    return { reported: false, outboxed };
+  let outboxed = 0;
+  // Marked with the kinds the targets hide now, as queued reports are, for the worker's later send.
+  const marked = markPrivate(payload, privateKinds(sessions.map((s) => ({ session: s, targets: [s.tenantId], hold: [] }))));
+  for (const s of sessions) {
+    try {
+      enqueueOutbox(s.key, { kind: OUTBOX_KINDS.ERROR, tenantId: s.tenantId, sessionId, payload: marked });
+      outboxed += 1;
+    } catch { /* best-effort: StopFailure ignores hook output */ }
   }
-  const results = await Promise.all(sessions.map((s) => postSessionError(payload, s, { fetchImpl })));
-  return { reported: results.some((r) => r.reported), results };
+  return { reported: false, outboxed };
 }
 
 // The StopFailure hook body. StopFailure fires INSTEAD of Stop, so it owns both jobs for a turn
 // that died on an API error: report the failure, and checkpoint the usage the turn spent before it
-// died. Both run localOnly: no credential read, no network; the upload worker sends what they
+// died. Neither reads a credential or touches the network; the upload worker sends what they
 // write. One main-transcript read (the shared memo) serves both. deps.runCheckpoint is the one the
 // hook could import; without it only the report runs. Other deps are test seams passed to both.
 //
@@ -186,12 +169,12 @@ export async function runStopFailure(input, deps = {}) {
   // Each job settles on its own: a throw in one never cancels the other.
   if (checkpoint != null) {
     try {
-      await checkpoint(input, shared, { emitTimeline: true, backgroundFlush: true, localOnly: true, lockWaitMs: CHECKPOINT_LOCK_WAIT_MS });
+      await checkpoint(input, shared, { emitTimeline: true, lockWaitMs: CHECKPOINT_LOCK_WAIT_MS });
     } catch { /* the report still runs */ }
   }
   let reported = null;
   try {
-    reported = await report(input, Object.assign({}, shared, { localOnly: true }));
+    reported = await report(input, shared);
   } catch { reported = null; }
   if (reported != null && reported.outboxed > 0) {
     try { spawnUploadWorker(); } catch { /* the next hook retries */ }

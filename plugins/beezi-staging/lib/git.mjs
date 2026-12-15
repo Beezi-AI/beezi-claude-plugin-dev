@@ -23,7 +23,7 @@ export function git(args, cwd, exec = execFileSync) {
 }
 
 // A local-path origin carries the OS username; only the folder name may travel, with the same
-// `local:` prefix checkpoint.mjs's localRemote() uses so it never canonicalises onto a real server.
+// `local:` prefix checkpoint-segments.mjs's localRemote() uses so it never canonicalises onto a real server.
 // scp-style ssh (`host:path`, `user@host:path`) is NOT local: its colon follows a host of 2+ chars.
 // No `new URL()`: `remote` is the server-side repo key, and URL normalisation would fork it.
 const LOCAL_ORIGIN_RE = /^(?:file:|[A-Za-z]:[\\/]|\\\\|\/|\.{1,2}[\\/])/;

@@ -33,9 +33,11 @@ function owedIds(row) {
 }
 
 // The replay an accepted offer stands for; a repeated yes adds its sessions to the earlier one's and keeps the larger open count.
+// Re-opened places join the same way; a yes with none lifts the place scope.
 function acceptedOf(offer, earlier) {
   const before = earlier != null && Array.isArray(earlier.sessionIds) ? earlier.sessionIds : [];
-  return {
+  const placesBefore = earlier == null ? [] : earlier.placeSessionIds;
+  const accepted = {
     via: offer.via,
     engine: offer.engine,
     historyCutoffMs: offer.historyCutoffMs == null ? null : offer.historyCutoffMs,
@@ -44,6 +46,10 @@ function acceptedOf(offer, earlier) {
     sessionIds: before.concat(offer.sessionIds.filter((id) => before.indexOf(id) === -1)),
     active: Math.max(earlier == null ? 0 : earlier.active || 0, offer.active || 0),
   };
+  if (Array.isArray(offer.placeSessionIds) && Array.isArray(placesBefore)) {
+    accepted.placeSessionIds = placesBefore.concat(offer.placeSessionIds.filter((id) => placesBefore.indexOf(id) === -1));
+  }
+  return accepted;
 }
 
 // Only entries an accepted offer stamped; unstamped ones from older plugins are dropped on the next write.

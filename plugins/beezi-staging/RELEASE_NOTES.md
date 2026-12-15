@@ -1,5 +1,34 @@
 # Beezi plugin release notes
 
+## 0.48.0 (2026-12-15) — Timelines built by Beezi
+
+### New
+- **Tool names in the timeline data** — Beezi now receives the names of the tools each turn calls and the tool name of each permission prompt you see, so it can tell what a wait was for. A workspace that hides any kind of name gets MCP and other custom tool names as made-up names; built-in names such as `Bash` stay as they are.
+
+### Improved
+- **Lighter turn ends** — the end of a turn no longer works out the session's timeline. It notes the session, and the background upload sends only the transcript lines that are new since the last upload.
+- **Timeline built by Beezi** — Beezi builds the working/waiting/idle timeline itself from that data, live and for past sessions you upload.
+- **Past-session timelines catch up** — a session timeline that `/beezi:sync` could not upload is retried by your next sync that finds new sessions, and the summary says how many are still to come.
+
+### Fixed
+- **The end of a session is no longer lost** — Claude Code gives session-end hooks only 1.5 seconds and cancelled Beezi's before it finished, so the last lines of a session were not sent until a later session. Beezi now hands that work to a background process and finishes at once.
+- **A slow credential read no longer pauses uploads for 5 minutes** — when reading your sign-in from the system store times out on a busy machine, the background upload now tries again after 15 seconds, up to three times, before it backs off.
+
+## 0.46.20 (2026-12-15) — Sign-in reminder and faster turns
+
+### Improved
+- **A reminder when your Beezi sign-in is broken** — if a login that signing in again would fix (Beezi no longer accepts your saved sign-in, or the server rejected the link) has been broken for 48 hours or more, Beezi now asks about it when a session starts, before your first request. Accounts that were already broken when you update count from the time they broke.
+- **Four answers** — `Log in now`, `Log in, upload missed sessions`, `Remind me next session` or `Skip, don't remind me`.
+- **Skip lasts for this break only** — if that account later signs in and breaks again, Beezi asks again.
+- **Several broken accounts** — each one gets its own question, which names the email to sign in with.
+- **Faster end of every turn** — Beezi now asks git about each repository once per turn instead of three to twelve times, and reuses git's earlier answers while the repository's git files are unchanged. It also stops rewriting its saved repository list when nothing changed. On Windows this takes about 0.2–0.8 s off each turn.
+- **Faster start in a folder of many repositories** — when Claude Code opens in a folder that holds many repositories, Beezi no longer asks git about every one of them on each start, resume, clear and compact. Repositories it already knows are skipped, and new ones are mapped for at most 1.5 s per start. A folder of 41 repositories went from about 6 s to under 0.1 s once mapped.
+- **Same analytics** — branch and repository names sent to Beezi are exactly what git reports, as before.
+- **One background process less for terminal users** — the Cowork watcher now starts only when Claude Desktop's Cowork cache changed in the last 24 hours. Before, it started after every turn on every linked machine, looked for Claude Desktop for two minutes, and exited, even where Desktop was never installed. On Windows each of those runs also started about five PowerShell processes.
+- **Same Cowork analytics** — when Desktop is in use, the watcher starts on the next turn as before. Anything Desktop cached while the watcher was off is still uploaded by the hourly background sync.
+- **Cleaner session reporting** — since 0.43 every hook saves its reports and errors on your machine and the background uploader sends them. The old code that could send them straight from a hook is now removed, and the reporting code is split into smaller parts that are easier to change safely.
+- **Nothing changes for you** — Beezi sends exactly the same data as before, at the same moments.
+
 ## 0.46.14 (2026-12-14) — Desktop app sessions under the desktop app's account
 
 ### Fixed

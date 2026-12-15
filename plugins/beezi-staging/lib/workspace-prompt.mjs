@@ -9,6 +9,8 @@ import { bindSessionRoutes, createRouteContext, routeKeyForDir, shortLabel, uses
 import { resultLine, HistoryStatus } from './pending-history.mjs';
 import { readTrackingState } from './tracking.mjs';
 import { workspacesAt } from './history-trigger.mjs';
+import path from 'path';
+import { readJson } from './fs-store.mjs';
 import { pluginRoot } from './paths.mjs';
 import { offerTenantKey } from './offer-gate.mjs';
 import { readProgress as _readProgress, markReported as _markReported } from './upload-progress.mjs';
@@ -290,4 +292,58 @@ export async function buildHistoryOfferPrompt(input, deps = {}) {
   if (waiting.length === 0) return null;
   const rows = await withUsableLogin(waiting, deps);
   return rows.length === 0 ? null : historyOfferText(rows, pluginRoot(deps));
+}
+
+const RELOGIN_OPTIONS = [
+  { label: 'Log in now', description: 'Opens the browser to sign in again. Then your request continues.' },
+  { label: 'Log in, upload missed sessions', description: 'Sign in, then upload the sessions Beezi missed. Then your request continues.' },
+  { label: 'Remind me next session', description: 'Nothing changes now. Beezi asks again next session.' },
+  { label: "Skip, don't remind me", description: 'No more reminders about this sign-in. If it breaks again later, Beezi asks again.' },
+];
+
+function reloginAsking(candidates) {
+  const options = optionList(RELOGIN_OPTIONS);
+  const questions = candidates.map((c) => `Beezi sign-in for ${c.email} stopped working ${c.days} days ago, so these sessions are not reaching Beezi analytics. To fix it, sign in as ${c.email}. What should happen?`);
+  if (questions.length === 1) return `Use the AskUserQuestion tool to ask one single-select question: "${questions[0]}" with the options ${options}.`;
+  const opening = `Use the AskUserQuestion tool to ask ${questions.length} single-select questions${questions.length <= GROUP_SIZE ? ' in one call' : ''}, each with the options ${options}: ${questions.map((q, i) => `question ${i + 1} "${q}"`).join('; ')}.`;
+  if (questions.length <= GROUP_SIZE) return opening;
+  let next = 1;
+  const calls = chunkEvenly(questions).map((group, i) => {
+    const numbers = group.map(() => next++);
+    return `call ${i + 1} asks ${span(numbers)}`;
+  });
+  return `${opening} Make one AskUserQuestion call per message, waiting for each answer before the next: ${calls.join(', ')}.`;
+}
+
+// SessionStart: asks to re-login accounts whose sign-in has been broken for 48h+, on startup or clear only; writes nothing.
+export async function buildReloginPrompt(input, deps = {}) {
+  try {
+    if (input == null || ASK_SOURCES.indexOf(input.source) === -1) return null;
+    const accounts = await import('./accounts.mjs');
+    const { reloginCandidates } = await import('./relogin-reminder.mjs');
+    const listAccounts = deps.listAccounts == null ? accounts.listAccounts : deps.listAccounts;
+    const getDefaultKey = deps.getDefaultKey == null ? accounts.getDefaultKey : deps.getDefaultKey;
+    const now = deps.now == null ? Date.now() : deps.now;
+    const root = pluginRoot(deps);
+    const manifest = deps.pluginName == null ? readJson(path.join(root, '.claude-plugin', 'plugin.json')) : { name: deps.pluginName };
+    const name = manifest == null ? null : manifest.name;
+    if (typeof name !== 'string' || name === '') return null;
+    const candidates = reloginCandidates({ rows: await listAccounts(deps), defaultKey: await getDefaultKey(deps), now });
+    if (candidates.length === 0) return null;
+    return [
+      ASK_GUARD,
+      "Do this first, before you work on the user's request: a Beezi sign-in on this machine stopped working.",
+      reloginAsking(candidates),
+      'Then, once every question is answered, handle the answers one question at a time, in order.',
+      candidates.map((c, i) => `Question ${i + 1} is about ${c.email}; its skip command is \`node "${root}/scripts/relogin.mjs" skip --account ${c.key}\`.`).join(' '),
+      `"Log in now": use the Skill tool to run \`${name}:login\` and follow its instructions to the end.`,
+      `"Log in, upload missed sessions": run \`${name}:login\` the same way; only if it reaches its finish step (\`next=done account=<key>\`), use the Skill tool to run \`${name}:sync\` with the arguments \`--account <key>\`, where <key> is the account that line names.`,
+      "\"Skip, don't remind me\": run EXACTLY that question's skip command and show nothing from it.",
+      '"Remind me next session", a dismissed question or any other answer: run nothing and say nothing about it.',
+      'If a login or sync stops or fails, show what that command says to show and run nothing more for that question.',
+      "Then continue with the user's request.",
+    ].join(' ');
+  } catch {
+    return null;
+  }
 }

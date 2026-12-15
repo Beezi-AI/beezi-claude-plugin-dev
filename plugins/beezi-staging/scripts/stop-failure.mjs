@@ -15,5 +15,5 @@ runHook(DIAGNOSTIC_SOURCES.STOP_FAILURE, async () => {
     return;
   }
   // The report module failed to load: the turn's usage is still checkpointed.
-  if (runCheckpoint != null) await runCheckpoint(input, {}, { emitTimeline: true, backgroundFlush: true, localOnly: true, lockWaitMs: checkpoint.CHECKPOINT_LOCK_WAIT_MS });
+  if (runCheckpoint != null) await runCheckpoint(input, {}, { emitTimeline: true, lockWaitMs: checkpoint.CHECKPOINT_LOCK_WAIT_MS });
 });

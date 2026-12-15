@@ -206,6 +206,7 @@ export function replayOptions(row, tenantId, replay, deps = {}) {
   if (replay.engine !== OfferEngine.BACKFILL) options.historyCutoffMs = replay.historyCutoffMs == null ? null : replay.historyCutoffMs;
   if (replay.override === true) delete options.sessionRoutes;
   options.onlySessionIds = Array.isArray(replay.sessionIds) ? replay.sessionIds : [];
+  if (Array.isArray(replay.placeSessionIds)) options.placeSessionIds = replay.placeSessionIds;
   options.consented = true;
   return options;
 }
@@ -235,10 +236,11 @@ function folderCounts(planned) {
 }
 
 // What a dry run would send, as the offer file keeps it until a question records its shown kinds; `tenantId` is the real workspace id.
-export function offerFromRun(result, { via, engine, tenantId, historyCutoffMs, override, changedAt, nowIso, active }) {
+// placeSessionIds: a re-open's sessions in the re-opened places, the only ones whose owed timelines its upload retries.
+export function offerFromRun(result, { via, engine, tenantId, historyCutoffMs, override, changedAt, nowIso, active, placeSessionIds }) {
   const planned = result.plannedSessions;
   const starts = planned.map((s) => s.startedAtMs);
-  return {
+  const offer = {
     createdAt: nowIso,
     via,
     engine,
@@ -253,4 +255,6 @@ export function offerFromRun(result, { via, engine, tenantId, historyCutoffMs, o
     folders: folderCounts(planned),
     active,
   };
+  if (placeSessionIds != null) offer.placeSessionIds = placeSessionIds;
+  return offer;
 }

@@ -9,11 +9,13 @@ import { processStartTime as _processStartTime } from './process-start-time.mjs'
 // affordable.
 //
 // auth-state.json  { lastState, lastReason, at, backoff: { generation, attempts, nextAttemptAt },
-//                    reauth: { generation, reason, at } }
+//                    reauth: { generation, reason, at },
+//                    broken: { since, by: 'reauth' | 'link' } }
 // refresh.inflight.json  { generation, pid, startedAt }
 //
 // The worker owns every write that happens under the credential lock (backoff, reauth,
-// in-flight); the accessor only ever updates lastState/lastReason, and only on a transition.
+// in-flight); the accessor updates lastState/lastReason on a transition and also writes the `broken`
+// stamp (possibly without one); markLinkRejected/clearLinkRejected are further writers.
 
 // Fixed ladder, keyed on the rejected generation and reset by any successful commit. Without it
 // a machine that is offline for an hour spawns a refresh worker on every single hook.
@@ -37,13 +39,50 @@ export function readAuthState(account) {
   return readState(account);
 }
 
+// The `broken` stamp is the stable "unusable since" time the re-login reminder reads: set on the
+// first reauth_required (from the worker's reauth.at when it recorded one), kept through every
+// other state, dropped by `ready` only when the reauth caused it. A `link` stamp (the server
+// rejected the link) survives `ready`, since a good local token says nothing about the link.
+function validBroken(broken) {
+  return broken != null && typeof broken === 'object' && typeof broken.since === 'number'
+    && (broken.by === 'reauth' || broken.by === 'link');
+}
+
 // Records the state the user was last shown. Returns true when this call CHANGED it, which is
 // how a `ready` following any non-ready state is recognised as a recovery.
 export function recordLastAuthState(account, authState, reason) {
   const state = readState(account);
-  if (state.lastState === authState && state.lastReason === reason) return false;
-  writeState(account, { ...state, lastState: authState, lastReason: reason, at: Date.now() });
-  return true;
+  const next = { ...state };
+  if (authState === 'reauth_required' && !validBroken(state.broken)) {
+    const at = state.reauth != null ? state.reauth.at : undefined;
+    next.broken = { since: typeof at === 'number' ? at : Date.now(), by: 'reauth' };
+  } else if (authState === 'ready' && validBroken(state.broken) && state.broken.by === 'reauth') {
+    delete next.broken;
+  }
+  const changed = state.lastState !== authState || state.lastReason !== reason;
+  if (changed) Object.assign(next, { lastState: authState, lastReason: reason, at: Date.now() });
+  if (changed || next.broken !== state.broken) writeState(account, next);
+  return changed;
+}
+
+// Since when this account has been unusable, or null. A future stamp (clock skew) is not trusted.
+export function readBrokenSince(account, now) {
+  const broken = readState(account).broken;
+  return validBroken(broken) && broken.since <= now ? broken.since : null;
+}
+
+export function markLinkRejected(account, now) {
+  const state = readState(account);
+  if (validBroken(state.broken)) return;
+  writeState(account, { ...state, broken: { since: now, by: 'link' } });
+}
+
+export function clearLinkRejected(account) {
+  const state = readState(account);
+  if (state.broken === undefined) return;
+  const next = { ...state };
+  delete next.broken;
+  writeState(account, next);
 }
 
 // An account with no record has never reported a failure, so its first `ready` is normal traffic
