@@ -1,5 +1,10 @@
 # Beezi plugin release notes
 
+## 0.48.1 (2026-12-21) — Loop wake-ups are not work
+
+### Fixed
+- **Scheduled loops no longer count as work** — when a `/loop` or cron task wakes Claude every few minutes, the time it sleeps between wake-ups no longer shows as agent working time or session time; only the work each wake-up does counts. The wait before a message from another agent no longer counts as working time or session time.
+
 ## 0.48.0 (2026-12-15) — Timelines built by Beezi
 
 ### New

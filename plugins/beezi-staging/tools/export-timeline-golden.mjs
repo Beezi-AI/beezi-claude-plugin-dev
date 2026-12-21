@@ -258,6 +258,20 @@ const SCENARIOS = [
     lines: [u('spawn', 0), a('x', 20)],
     agents: [agent('agent-early', 'Explore', [-500, -400]), agent('agent-late', 'general-purpose', [700, 900, 800])],
   },
+  {
+    name: 'scheduled-task-wake',
+    lines: [
+      u('loop 3m check', 0), a('checked', 5),
+      { type: 'system', subtype: 'scheduled_task_fire', content: 'Claude resuming /loop wakeup', timestamp: ts(180) },
+      u('check', 180, { isMeta: true }), a('nothing new', 183),
+      { type: 'system', subtype: 'scheduled_task_fire', content: 'Claude resuming /loop wakeup', timestamp: ts(5 + 7 * HOUR) },
+      u('check', 5 + 7 * HOUR, { isMeta: true }), a('nothing new', 8 + 7 * HOUR),
+    ],
+  },
+  {
+    name: 'peer-message-wake',
+    lines: [u('go', 0), a('done', 5), u('status?', 100, { isMeta: true, origin: { kind: 'peer' } }), a('all green', 103), u('next', 200, { origin: { kind: 'human' } }), a('ok', 205)],
+  },
 ];
 
 const isoOrNull = (ms) => (Number.isNaN(ms) ? null : new Date(ms).toISOString());

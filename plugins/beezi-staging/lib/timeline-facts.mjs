@@ -1,4 +1,4 @@
-import { isTimingAnchor } from './delta.mjs';
+import { isTimingAnchor, isWakeLine } from './delta.mjs';
 import {
   PERMISSION_DECLINED_PREFIX,
   fileEditsOn,
@@ -21,6 +21,7 @@ export const TIMELINE_FACTS_VERSION = 1;
  * @property {1} [anchor] isTimingAnchor
  * @property {1} [prompt] isRealUserPrompt
  * @property {1} [notif] isTaskNotification
+ * @property {1} [wake] isWakeLine
  * @property {[id: string|null, name: string][]} [uses] tool_use blocks with a string name
  * @property {[toolUseId: string|null, declined: 0|1][]} [results] tool_result blocks of user lines
  * @property {1} [planSkill] hasSkillMatching isPlanningSkill
@@ -41,6 +42,7 @@ export function factOfLine(line) {
   if (isTimingAnchor(line)) fact.anchor = 1;
   if (isRealUserPrompt(line)) fact.prompt = 1;
   if (isTaskNotification(line)) fact.notif = 1;
+  if (isWakeLine(line)) fact.wake = 1;
 
   const content = line.message == null ? undefined : line.message.content;
   if (Array.isArray(content)) {

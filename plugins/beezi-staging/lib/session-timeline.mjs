@@ -1,7 +1,7 @@
 import path from 'path';
 import { listSubagentTranscripts } from './subagents.mjs';
 import { readTranscript } from './transcript-reader.mjs';
-import { IDLE_GAP_SEC, isTimingAnchor } from './delta.mjs';
+import { IDLE_GAP_SEC, isTimingAnchor, isWakeLine } from './delta.mjs';
 import { typedSkillOf } from './operations.mjs';
 import { apiBase, ENDPOINTS } from './config.mjs';
 import { postJson } from './http.mjs';
@@ -381,6 +381,7 @@ function applyPermissionMarkers(anchors, markers) {
       ts,
       isPrompt: false,
       isTaskNotif: false,
+      isWake: false,
       decisionKind: null,
       toolUseNames: null,
       isPermissionMarker: true,
@@ -447,6 +448,7 @@ function buildPeriods(lines, skillPlanIntervals, permissionMarkers) {
       ts: ms,
       isPrompt: isRealUserPrompt(line),
       isTaskNotif: isTaskNotification(line),
+      isWake: isWakeLine(line),
       decisionKind: userDecisionKind(line, toolUseNames),
       toolUseNames: toolUseNamesOf(line),
       isPermissionMarker: false,
@@ -469,7 +471,7 @@ function buildPeriods(lines, skillPlanIntervals, permissionMarkers) {
     // the human walking away — no local band ≥6h overlaps a live subagent today, but one that did
     // would be real work.
     let subtype = null;
-    if (cur.isTaskNotif) state = STATE.IDLE;
+    if (cur.isTaskNotif || cur.isWake) state = STATE.IDLE;
     // Abandoned and resumed, rather than waited on. This outranks the prompt rule below: these
     // gaps DO end at a real prompt (the human returning), which is exactly why they used to be
     // charted as one 29-hour `waiting_user` band.
