@@ -1,7 +1,7 @@
 import { extractPathSignal } from './repo-timeline.mjs';
 import { computeCodeChanges } from './code-changes.mjs';
 import { computeOperations } from './operations.mjs';
-import { buildActiveIntervals, totalMs } from './active-time.mjs';
+import { buildActiveIntervals, mergeIntervals, subtractIntervals, totalMs } from './active-time.mjs';
 import { readTranscript } from './transcript-reader.mjs';
 import { exactResetsAt } from './rate-limit-reset.mjs';
 
@@ -38,12 +38,22 @@ export function isTimingAnchor(line) {
   // stamps them when the session is assembled or a command is expanded, so they carry the same
   // walked-away timestamps the echo lines do. isRealUserPrompt already refuses to treat them as
   // turn-starts for the same reason; this extends that judgement to the clock.
-  if (line.type === 'user' && line.isMeta === true) return false;
+  if (line.type === 'user' && line.isMeta === true && !isWakeLine(line)) return false;
   // Claude Code's own placeholder in the assistant slot — "No response requested.", or an
   // API-connect failure. model === '<synthetic>' means no model was called and no tokens were
   // spent, so it records that nothing happened rather than that something did.
   if (line.type === 'assistant' && line.message != null && line.message.model === '<synthetic>') return false;
   return true;
+}
+
+// A turn the human did not start: a cron or /loop fire, or a message from another agent.
+export function isWakeLine(line) {
+  if (line == null) return false;
+  if (line.type === 'system') return line.subtype === 'scheduled_task_fire';
+  if (line.type !== 'user') return false;
+  const origin = line.origin;
+  if (origin == null) return false;
+  return origin.kind === 'peer' || origin.kind === 'auto-continuation';
 }
 
 // A local slash command the human ran in the terminal — /clear, /effort, /plugin, /model,
@@ -173,6 +183,7 @@ export function computeDelta(transcriptPath, fromLine, resolvers = {}) {
   // Last-touch-wins like activeRoot: a line that resolves no branch inherits rather than invents.
   let activeBranch = null;
   let lastToLine = null;
+  let lastAnchorMs = null;
 
   const closeRun = () => {
     if (run) {
@@ -181,7 +192,7 @@ export function computeDelta(transcriptPath, fromLine, resolvers = {}) {
       // letting them through would emit a payload with real duration and a null span. Any run
       // with even one real line keeps the unfiltered build, so this can never shorten real work.
       const activeIntervals = run.anchors.length
-        ? buildActiveIntervals(run.timestamps, IDLE_GAP_SEC * 1000)
+        ? subtractIntervals(buildActiveIntervals(run.timestamps, IDLE_GAP_SEC * 1000), mergeIntervals(run.cuts))
         : [];
       const stats = summarize(run.models, run.anchors, run.lines, activeIntervals);
       // Absent (not 0) when the window counted no assistant line, so zero-token segments
@@ -239,7 +250,7 @@ export function computeDelta(transcriptPath, fromLine, resolvers = {}) {
       closeRun();
       // Open flush against the last run: a malformed line on the boundary reaches no run at all.
       const openAt = lastToLine == null ? lineNo : lastToLine + 1;
-      run = { repoRoot: activeRoot, branch, fromLine: openAt, toLine: lineNo, models: {}, timestamps: [], anchors: [], lines: [] };
+      run = { repoRoot: activeRoot, branch, fromLine: openAt, toLine: lineNo, models: {}, timestamps: [], anchors: [], cuts: [], lines: [] };
     }
     // The first line that names a branch defines the meta lines above it too.
     if (run.branch == null && branch != null) run.branch = branch;
@@ -247,7 +258,14 @@ export function computeDelta(transcriptPath, fromLine, resolvers = {}) {
     run.lines.push(line);
     if (ms != null) {
       run.timestamps.push(ms);
-      if (isTimingAnchor(line)) run.anchors.push(ms);
+      // The sleep before a wake runs from the last timing anchor, over bookkeeping stamped at fire time.
+      // A window that opens mid-sleep holds no anchor yet, so its first stamp is where the sleep resumes.
+      const sleptFrom = lastAnchorMs == null && fromLine > 0 ? run.timestamps[0] : lastAnchorMs;
+      if (isWakeLine(line) && sleptFrom != null && sleptFrom < ms) run.cuts.push([sleptFrom, ms]);
+      if (isTimingAnchor(line)) {
+        run.anchors.push(ms);
+        lastAnchorMs = ms;
+      }
     }
 
     // Every API error the turn hit, not just rate limits: `line.error` carries the code

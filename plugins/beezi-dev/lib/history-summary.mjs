@@ -382,9 +382,14 @@ function uploadedLine(result, engine) {
     parts.push(`${plural(result.costStatesFailed, 'session')} could not be delivered — run /beezi:sync again to retry them.`);
   }
   if (result.reportsFailed > 0 || result.unattributed > 0 || result.permanentRejections > 0) {
-    const lastError = oneLine(result.lastError);
-    const reason = lastError == null ? '' : ` (last error: ${lastError})`;
-    parts.push(`${plural(result.reportsFailed, 'report')} could not be delivered${reason} — run /beezi:sync again to retry them.`);
+    const undelivered = `${plural(result.reportsFailed, 'report')} could not be delivered`;
+    if (result.halt === BackfillHalt.SERVER_BUSY) {
+      parts.push(`${undelivered}: the server is busy (HTTP 503), so the upload stopped early. Run /beezi:sync again in a few minutes to send the rest.`);
+    } else {
+      const lastError = oneLine(result.lastError);
+      const reason = lastError == null ? '' : ` (last error: ${lastError})`;
+      parts.push(`${undelivered}${reason} — run /beezi:sync again to retry them.`);
+    }
   }
   return parts.join(' ');
 }
@@ -392,6 +397,9 @@ function uploadedLine(result, engine) {
 // The line of an upload that stopped before the server took anything; the exit status.
 function printStopped(result) {
   const reason = oneLine(result.lastError);
+  if (result.halt === BackfillHalt.SERVER_BUSY) {
+    return exitStatus(failed('Beezi: upload stopped — the server is busy (HTTP 503). Run /beezi:sync again in a few minutes to continue where it left off.'));
+  }
   if (result.costStatesUnsupported) {
     return exitStatus(failed(
       'Beezi: upload stopped — this Beezi server does not accept Claude cost records yet. ' +

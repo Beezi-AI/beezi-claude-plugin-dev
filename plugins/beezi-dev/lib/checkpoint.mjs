@@ -504,7 +504,7 @@ async function checkpointBody(input, deps, options, gate) {
   const { sessionIdentity, utilization, desktop } = stamp;
 
   const segs = emitAllSegments({
-    sessionId: session_id, transcriptPath: transcript_path, cwd, state, startCursor, delta, apiErrorEvents,
+    sessionId: session_id, transcriptPath: transcript_path, cwd, state, startCursor, importMode, delta, apiErrorEvents,
     sessionName, emit, stamp, resolver, computeDelta, transcriptMemo, skipped,
   });
   const { enqueued, lastPayload } = segs;

@@ -169,7 +169,7 @@ export function createRepoResolver(gitImpl, runCache, savedGitCache) {
 // Emits the main-transcript segments, then each subagent file's. Subagent API errors are appended
 // to `apiErrorEvents`; statePatch holds only the changed agentCursors / agentFiles / coveredIntervals.
 export function emitAllSegments({
-  sessionId: session_id, transcriptPath: transcript_path, cwd, state, startCursor, delta, apiErrorEvents,
+  sessionId: session_id, transcriptPath: transcript_path, cwd, state, startCursor, importMode, delta, apiErrorEvents,
   sessionName, emit, stamp, resolver, computeDelta, transcriptMemo, skipped,
 }) {
   const { billingFields, usageStamp } = stamp;
@@ -199,7 +199,7 @@ export function emitAllSegments({
     coveredDirty = true;
   };
 
-  const enqueueSegments = (segs, segmentScope, extra = null, { includeContext = true } = {}) => {
+  const enqueueSegments = (segs, segmentScope, extra = null, { includeContext = true, widen = true } = {}) => {
     // Range of the dropped segments so far, folded into the next payload we do send — the cursor
     // consumes them either way, and a line in no payload is a hole coverage can never step over.
     // Per call: the main transcript and each subagent file number their lines independently.
@@ -229,7 +229,7 @@ export function emitAllSegments({
         continue;
       }
       // Widens the claimed span only; every stat below stays this segment's own.
-      const fromLine = carryFrom == null ? seg.fromLine : Math.min(carryFrom, seg.fromLine);
+      const fromLine = carryFrom == null || !widen ? seg.fromLine : Math.min(carryFrom, seg.fromLine);
       // A single write failure must not abort the window (which would leave the cursor
       // unadvanced and re-process everything forever) — skip that segment and continue.
       // A subagent's context window is not the session's — its context fields never ship.
@@ -330,7 +330,9 @@ export function emitAllSegments({
         ? clamp(workflowName, AGENT_NAME_MAX)
         : (toolUseId ? clamp(taskDescription == null ? null : taskDescription, AGENT_NAME_MAX) : null),
       spawn_depth: spawnDepth,
-    }, { includeContext: false });
+      // A live window widened over a branch change crosses the boundary sync splits at, so no sync window
+      // contains it and the server keeps both. Imports stay wide, to contain live rows stored before this.
+    }, { includeContext: false, widen: importMode });
     // A subagent that dies on an API error never ends the main turn, so no StopFailure fires
     // for it — its transcript is the only place that failure is recorded.
     apiErrorEvents.push(...(agentDelta.apiErrorEvents == null ? [] : agentDelta.apiErrorEvents));

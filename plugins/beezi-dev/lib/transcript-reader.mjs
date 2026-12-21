@@ -93,6 +93,15 @@ function projectBlock(block) {
   return { type: block.type };
 }
 
+// The two attachments the timeline reads, cut to what it matches on; undefined for every other one.
+function projectAttachment(attachment) {
+  if (!isObject(attachment)) return undefined;
+  if (attachment.type === 'plan_mode_exit') return { type: attachment.type };
+  if (attachment.type !== 'hook_additional_context' || !Array.isArray(attachment.content)) return undefined;
+  const content = attachment.content.filter((c) => typeof c === 'string').map((c) => c.slice(0, RESULT_PREFIX_CHARS));
+  return { type: attachment.type, hookKinds: attachment.hookKinds, content };
+}
+
 // The record minus what no consumer reads; edit line counts and result sizes ride along precomputed.
 export function projectRecord(record) {
   if (!isObject(record)) return record;
@@ -100,6 +109,8 @@ export function projectRecord(record) {
   for (const key of Object.keys(record)) {
     if (!DROPPED_FIELDS.has(key)) slim[key] = record[key];
   }
+  const attachment = projectAttachment(record.attachment);
+  if (attachment !== undefined) slim.attachment = attachment;
   if (record.toolUseResult !== undefined) slim.toolUseResult = true;
   if (isObject(record.message)) {
     slim.message = { ...record.message };

@@ -1,13 +1,14 @@
-import { isTimingAnchor } from './delta.mjs';
+import { isWakeLine } from './delta.mjs';
 import {
   PERMISSION_DECLINED_PREFIX,
   fileEditsOn,
   hasExitPlanMode,
   hasSkillMatching,
   isExcludedPlanSkill,
-  isPlanningSkill,
   isRealUserPrompt,
   isTaskNotification,
+  isTimelineAnchor,
+  opensPlanning,
   permissionModeOf,
 } from './session-timeline.mjs';
 
@@ -18,12 +19,13 @@ export const TIMELINE_FACTS_VERSION = 1;
  * @property {string} [ts] raw line.timestamp
  * @property {1} [pmLine] type permission-mode line
  * @property {string} [mode] permissionModeOf
- * @property {1} [anchor] isTimingAnchor
+ * @property {1} [anchor] isTimelineAnchor
  * @property {1} [prompt] isRealUserPrompt
  * @property {1} [notif] isTaskNotification
+ * @property {1} [wake] isWakeLine
  * @property {[id: string|null, name: string][]} [uses] tool_use blocks with a string name
  * @property {[toolUseId: string|null, declined: 0|1][]} [results] tool_result blocks of user lines
- * @property {1} [planSkill] hasSkillMatching isPlanningSkill
+ * @property {1} [planSkill] opensPlanning
  * @property {1} [execSkill] hasSkillMatching isExcludedPlanSkill
  * @property {1} [planEdit] fileEditsOn plan
  * @property {1} [otherEdit] fileEditsOn other
@@ -38,9 +40,10 @@ export function factOfLine(line) {
   if (line.type === 'permission-mode') fact.pmLine = 1;
   const mode = permissionModeOf(line);
   if (mode !== null) fact.mode = mode;
-  if (isTimingAnchor(line)) fact.anchor = 1;
+  if (isTimelineAnchor(line)) fact.anchor = 1;
   if (isRealUserPrompt(line)) fact.prompt = 1;
   if (isTaskNotification(line)) fact.notif = 1;
+  if (isWakeLine(line)) fact.wake = 1;
 
   const content = line.message == null ? undefined : line.message.content;
   if (Array.isArray(content)) {
@@ -59,7 +62,7 @@ export function factOfLine(line) {
     if (results.length > 0) fact.results = results;
   }
 
-  if (hasSkillMatching(line, isPlanningSkill)) fact.planSkill = 1;
+  if (opensPlanning(line)) fact.planSkill = 1;
   if (hasSkillMatching(line, isExcludedPlanSkill)) fact.execSkill = 1;
   const edits = fileEditsOn(line);
   if (edits.plan) fact.planEdit = 1;

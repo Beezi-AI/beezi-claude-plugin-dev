@@ -18,6 +18,9 @@ import {
   markFactsPending,
   clearFactsPending,
   isFactsPending,
+  markUploadIncomplete,
+  clearUploadIncomplete,
+  isUploadIncomplete,
   markComplete,
   isComplete,
 } from './audit-ledger.mjs';
@@ -634,6 +637,12 @@ async function runAuditUnlocked(deps, options) {
       { fetchImpl, renewSession, compression, timelineMode },
       { timeoutMs: AUDIT_TIMEOUT_MS, endpoint: syncMode ? ENDPOINTS.sessionsSync : ENDPOINTS.sessionsBackfill },
     );
+    // Before the facts and error posts below, so neither the loop nor the other lane adds load meanwhile. With two
+    // lanes the first halt is the one reported; a later lane must not overwrite it.
+    if (flushed.halt) {
+      if (result.halt === null) result.halt = flushed.halt;
+      halted = true;
+    }
     result.plannedChunks += flushed.chunks;
     result.timelinesDropped += flushed.timelinesDropped == null ? 0 : flushed.timelinesDropped;
     result.costStatesStored += flushed.costStatesStored == null ? 0 : flushed.costStatesStored;
@@ -654,6 +663,7 @@ async function runAuditUnlocked(deps, options) {
     for (const group of batch) {
       const verdict = flushed.bySession.get(group.sessionId);
       const status = verdict == null || verdict.status == null ? BackfillSessionStatus.FAILED : verdict.status;
+      const judged = flushed.judgedBySession == null ? undefined : flushed.judgedBySession.get(group.sessionId);
       if (status === BackfillSessionStatus.ACCEPTED || status === BackfillSessionStatus.PARTIAL) {
         if (!subagentOnly.has(group.sessionId)) result.sessionsImported += 1;
         landed.push(group.sessionId);
@@ -668,7 +678,7 @@ async function runAuditUnlocked(deps, options) {
         result.sessionsRejected += 1;
       }
       if (status === BackfillSessionStatus.FAILED) {
-        result.reportsFailed += group.reports.length;
+        result.reportsFailed += group.reports.length - (judged == null ? 0 : judged);
         // A cost-record-only group carries no reports, so the line above counts zero for it.
         // A group with reports is already counted there — counting it again would double-report.
         if (group.costState != null && group.reports.length === 0) result.costStatesFailed += 1;
@@ -680,6 +690,8 @@ async function runAuditUnlocked(deps, options) {
         status === BackfillSessionStatus.PARTIAL ||
         status === BackfillSessionStatus.REJECTED
       ) {
+        // Without coverage the run resumed from local progress, so it need not have sent what was missing.
+        if (!syncMode || coverage != null) clearUploadIncomplete(ledger, group.sessionId);
         const previousEntry = ledger.sessions[group.sessionId];
         markImported(ledger, group.sessionId, { outcome: status, reports: group.reports.length, consented: options.consented === true });
         if (previousEntry != null && previousEntry.coworkSnapshot != null) {
@@ -689,7 +701,10 @@ async function runAuditUnlocked(deps, options) {
           ledger.sessions[group.sessionId].coworkSnapshot = group.costState;
         }
       } else {
-        followups.delete(group.sessionId);
+        markUploadIncomplete(ledger, group.sessionId);
+        // Its first part landed, so its API errors now lie behind the coverage the next sync starts from.
+        if (judged > 0) landed.push(group.sessionId);
+        else followups.delete(group.sessionId);
       }
     }
     // Written per dispatch, not once at the end, so Ctrl-C keeps the progress made so far.
@@ -710,18 +725,7 @@ async function runAuditUnlocked(deps, options) {
       try { saveLedger(key, ledger, ledgerTenant); } catch { /* best-effort */ }
     }
 
-    if (flushed.halt) {
-      // With two lanes the first halt is the one reported; a later lane must not overwrite it.
-      if (result.halt === null) result.halt = flushed.halt;
-      halted = true;
-      if (flushed.halt === BackfillHalt.ALREADY_COMPLETED) {
-        markComplete(ledger);
-        try { saveLedger(key, ledger, ledgerTenant); } catch { /* best-effort */ }
-        try { markCompleted(key); } catch { /* best-effort */ }
-      }
-      return;
-    }
-
+    // Before a halt return: a landed session's errors lie behind its coverage, so no later run would send them.
     if (followupsAllowed) {
       await mapLimited(landed, FOLLOWUP_CONCURRENCY, async (sessionId) => {
         const followup = followups.get(sessionId);
@@ -732,6 +736,15 @@ async function runAuditUnlocked(deps, options) {
           if (reported) result.sessionErrors += 1;
         }
       });
+    }
+
+    if (flushed.halt) {
+      if (flushed.halt === BackfillHalt.ALREADY_COMPLETED) {
+        markComplete(ledger);
+        try { saveLedger(key, ledger, ledgerTenant); } catch { /* best-effort */ }
+        try { markCompleted(key); } catch { /* best-effort */ }
+      }
+      return;
     }
 
     onProgress({ processed, total: candidates.length, ...result });
@@ -1028,7 +1041,8 @@ async function runAuditUnlocked(deps, options) {
       const costState = block == null ? null : block.costState;
       if (costState != null) result.costStateSessions += 1;
 
-      if (coverage != null && coverage.get(entry.sessionId) > 0 && reports.every((r) => r.is_subagent === true)) {
+      if (coverage != null && coverage.get(entry.sessionId) > 0 && !isUploadIncomplete(ledger, entry.sessionId)
+        && reports.every((r) => r.is_subagent === true)) {
         subagentOnly.add(entry.sessionId);
       }
       followups.set(entry.sessionId, { sessionErrors });

@@ -111,6 +111,25 @@ export function isFactsPending(ledger, sessionId) {
   return Object.prototype.hasOwnProperty.call(pending == null ? {} : pending, sessionId);
 }
 
+// A session whose last upload did not land whole. Its main transcript may be held already, so coverage
+// alone would call it done while subagent reports are still missing.
+export function markUploadIncomplete(ledger, sessionId, { at = new Date() } = {}) {
+  if (ledger.incomplete == null) ledger.incomplete = {};
+  ledger.incomplete[sessionId] = { at: at.toISOString() };
+  ledger.updatedAt = at.toISOString();
+  return ledger;
+}
+
+export function clearUploadIncomplete(ledger, sessionId) {
+  if (ledger.incomplete != null) delete ledger.incomplete[sessionId];
+  return ledger;
+}
+
+export function isUploadIncomplete(ledger, sessionId) {
+  const incomplete = ledger == null ? undefined : ledger.incomplete;
+  return Object.prototype.hasOwnProperty.call(incomplete == null ? {} : incomplete, sessionId);
+}
+
 // 0600 — the ledger records which projects the user worked on, by session id only, but the file
 // lives alongside the account's credential store and follows the same rule.
 export function saveLedger(key, ledger, tenantId = null) {

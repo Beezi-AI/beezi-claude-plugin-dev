@@ -1,7 +1,7 @@
 import path from 'path';
 import { listSubagentTranscripts } from './subagents.mjs';
 import { readTranscript } from './transcript-reader.mjs';
-import { IDLE_GAP_SEC, isTimingAnchor } from './delta.mjs';
+import { IDLE_GAP_SEC, isTimingAnchor, isWakeLine } from './delta.mjs';
 import { typedSkillOf } from './operations.mjs';
 import { apiBase, ENDPOINTS } from './config.mjs';
 import { postJson } from './http.mjs';
@@ -76,8 +76,12 @@ function tsOf(line) {
 // `permissionMode` stamped on a normal (user) line. Claude Code's `type:'mode'` lines carry the
 // EDITOR mode ('normal'/'insert'), NOT the permission mode — reading those never surfaced planning.
 // Neither the change line nor most work lines are timestamped/plan-stamped, so the mode is tracked
-// forward from whichever line last set it.
+// forward from whichever line last set it. An approved plan leaves plan mode on its plan_mode_exit
+// attachment; the next mode stamp comes only with the next prompt, after all the work in between.
 export function permissionModeOf(line) {
+  if (line != null && line.type === 'attachment' && line.attachment != null && line.attachment.type === 'plan_mode_exit') {
+    return 'default';
+  }
   if (line != null && line.type === 'permission-mode' && typeof line.permissionMode === 'string') {
     return line.permissionMode;
   }
@@ -131,6 +135,14 @@ export function isTaskNotification(line) {
 //                     follows is the human deciding, so it belongs to them. This does move ~1.8h
 //                     out of `planning` — that is the point, not a side effect.
 const USER_DECISION_TOOLS = { AskUserQuestion: true, ExitPlanMode: true };
+
+// isTimingAnchor for the timeline's bands. Claude Code stamps a `call-started` line once a call is
+// allowed to run: for these tools that is the human's answer, just before the tool_result that names
+// it, so anchoring on it would hide the whole wait. For any other tool it ends the permission wait.
+export function isTimelineAnchor(line) {
+  if (line != null && line.type === 'call-started' && USER_DECISION_TOOLS[line.name] === true) return false;
+  return isTimingAnchor(line);
+}
 
 // Skills whose job is to PRODUCE a plan. Matched on the segment after the last ':', tokenized on
 // non-alphanumerics, by token PREFIX — 'plans' matches 'plan', 'brainstorming' matches
@@ -209,7 +221,27 @@ function isPlanDocPath(filePath) {
 // plan document nor implementation starting: a MEMORY.md save mid-brainstorm closed a real
 // cycle 15 minutes before the design doc was finished. Neutral — neither advances nor closes.
 function isHousekeepingPath(filePath) {
-  return normPath(filePath).toLowerCase().indexOf('/.claude/') !== -1;
+  const p = normPath(filePath).toLowerCase();
+  return p.indexOf('/.claude/') !== -1 && !SLASH_PLAN_DRAFT.test(p);
+}
+
+// Claude Code's /plan command stays in the default permission mode, asks for the plan through a hook
+// text, and has it written to ~/.claude/plans/<session>-drafts/plan-for-review.md. The same plugin
+// adds an "If the user is asking for a plan" hint to ordinary prompts, which must not match.
+const SLASH_PLAN_DRAFT = /\/\.claude\/plans\/[^/]+-drafts\/plan-for-review\.md$/;
+const SLASH_PLAN_HOOK = 'cc-plugin-plan@builtin';
+const SLASH_PLAN_REQUEST = 'The user wants a new plan';
+
+function isSlashPlanRequest(line) {
+  const a = line == null || line.type !== 'attachment' ? null : line.attachment;
+  if (a == null || a.type !== 'hook_additional_context') return false;
+  if (!Array.isArray(a.hookKinds) || !a.hookKinds.some((k) => typeof k === 'string' && k.indexOf(SLASH_PLAN_HOOK) !== -1)) return false;
+  return Array.isArray(a.content) && a.content.some((c) => typeof c === 'string' && c.indexOf(SLASH_PLAN_REQUEST) === 0);
+}
+
+// Does this line open a planning cycle: a planning skill, or the /plan command?
+export function opensPlanning(line) {
+  return hasSkillMatching(line, isPlanningSkill) || isSlashPlanRequest(line);
 }
 
 // Does this line carry a Skill tool_use, or a typed `/skill` (typedSkillOf), matching `match`? Both are
@@ -381,6 +413,7 @@ function applyPermissionMarkers(anchors, markers) {
       ts,
       isPrompt: false,
       isTaskNotif: false,
+      isWake: false,
       decisionKind: null,
       toolUseNames: null,
       isPermissionMarker: true,
@@ -440,13 +473,14 @@ function buildPeriods(lines, skillPlanIntervals, permissionMarkers) {
     if (line != null && line.type === 'permission-mode') continue;
     // Nor is a line Claude Code stamped while nobody was working (away recaps, resume
     // bookkeeping) — anchoring on those closed the session with a band of pure dead time.
-    if (!isTimingAnchor(line)) continue;
+    if (!isTimelineAnchor(line)) continue;
     const ms = tsOf(line);
     if (ms == null) continue;
     anchors.push({
       ts: ms,
       isPrompt: isRealUserPrompt(line),
       isTaskNotif: isTaskNotification(line),
+      isWake: isWakeLine(line),
       decisionKind: userDecisionKind(line, toolUseNames),
       toolUseNames: toolUseNamesOf(line),
       isPermissionMarker: false,
@@ -469,7 +503,7 @@ function buildPeriods(lines, skillPlanIntervals, permissionMarkers) {
     // the human walking away — no local band ≥6h overlaps a live subagent today, but one that did
     // would be real work.
     let subtype = null;
-    if (cur.isTaskNotif) state = STATE.IDLE;
+    if (cur.isTaskNotif || cur.isWake) state = STATE.IDLE;
     // Abandoned and resumed, rather than waited on. This outranks the prompt rule below: these
     // gaps DO end at a real prompt (the human returning), which is exactly why they used to be
     // charted as one 29-hour `waiting_user` band.
@@ -604,7 +638,7 @@ function buildSkillPlanCycles(lines) {
     const ms = tsOf(line);
     if (ms == null) continue;
 
-    if (!inBuiltinPlan && hasSkillMatching(line, isPlanningSkill)) {
+    if (!inBuiltinPlan && opensPlanning(line)) {
       close(); // a new planning skill ends the previous cycle
       events.push({ type: 'plan_start', at: new Date(ms).toISOString() });
       cycle = { startMs: ms, lastPlanMs: null };
@@ -703,7 +737,7 @@ export function computeSessionTimeline(transcriptPath, sessionId, deps = {}) {
   for (const line of lines) {
     // Same anchor rule as buildPeriods, or the axis would still run out to the away recap and
     // leave the chart with a long empty tail past the final period.
-    if (!isTimingAnchor(line)) continue;
+    if (!isTimelineAnchor(line)) continue;
     const t = tsOf(line);
     if (t != null) track(t);
   }
