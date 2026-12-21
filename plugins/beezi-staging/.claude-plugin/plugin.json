@@ -1,6 +1,6 @@
 {
   "name": "beezi-staging",
-  "version": "0.48.1-staging.6926",
+  "version": "0.48.2-staging.6932",
   "description": "Reports Claude Code session usage and cost to Beezi, and shows a personal usage summary on demand. — staging environment build.",
   "author": {
     "name": "Beezi",

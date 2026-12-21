@@ -43,6 +43,8 @@ export const BackfillHalt = Object.freeze({
   NOT_ALLOWED: 'not-allowed',
   UNSUPPORTED_SERVER: 'unsupported-server',
   FORBIDDEN: 'forbidden',
+  // A 503 the in-run retry also got: every later chunk would only add load, so the run stops and a later one resumes.
+  SERVER_BUSY: 'server-busy',
   ANONYMIZATION_KEY_MISSING: 'anonymization-key-missing',
   // The run's whoami gave no anonymization block for the workspace, so nothing is sent.
   ANONYMIZATION_UNKNOWN: 'anonymization-unknown',
@@ -219,7 +221,7 @@ export async function readResponseBody(res) {
 // 400s `spans`, and from then on chunks carry the in-band timelines instead.
 // Returns { chunks, stored, skipped, itemErrors, retryableFailures, permanentRejections,
 //           unattributed, costStatesStored, costStatesSkipped, costStatesUnsupported,
-//           bySession: Map, halt, lastError }.
+//           bySession: Map, judgedBySession: Map, halt, lastError }.
 export async function flushBackfillChunks(sessionGroups, session, deps = {}, options = {}) {
   const postJsonImpl = deps.postJsonImpl == null ? postJson : deps.postJsonImpl;
   const getAccessToken = deps.getAccessToken == null ? _getAccessToken : deps.getAccessToken;
@@ -252,6 +254,8 @@ export async function flushBackfillChunks(sessionGroups, session, deps = {}, opt
     permanentRejections: 0,
     unattributed: 0,
     bySession: new Map(),
+    // Reports per session in chunks the server judged, so a session that failed part way is not counted as failed whole.
+    judgedBySession: new Map(),
     halt: null,
     lastError: null,
   };
@@ -314,7 +318,8 @@ export async function flushBackfillChunks(sessionGroups, session, deps = {}, opt
   const setSession = (sessionId, status, reason) => {
     const existing = result.bySession.get(sessionId);
     // A split session downgrades: any non-accepted part taints the whole session.
-    if (existing && existing.status !== BackfillSessionStatus.ACCEPTED) return;
+    // FAILED outranks the rest: it alone says some parts are still to be sent.
+    if (existing && existing.status !== BackfillSessionStatus.ACCEPTED && status !== BackfillSessionStatus.FAILED) return;
     if (existing && status === BackfillSessionStatus.ACCEPTED) return;
     result.bySession.set(sessionId, { status, reason: reason == null ? null : reason });
   };
@@ -341,6 +346,10 @@ export async function flushBackfillChunks(sessionGroups, session, deps = {}, opt
     for (const report of chunk.reports) {
       const count = sentBySession.get(report.sessionId);
       sentBySession.set(report.sessionId, (count == null ? 0 : count) + 1);
+    }
+    for (const [sessionId, count] of sentBySession) {
+      const judged = result.judgedBySession.get(sessionId);
+      result.judgedBySession.set(sessionId, (judged == null ? 0 : judged) + count);
     }
 
     // The chunk's cost-state half is judged by its OWN block in the response, never by errors[].
@@ -604,6 +613,10 @@ export async function flushBackfillChunks(sessionGroups, session, deps = {}, opt
     markChunk(chunk, BackfillSessionStatus.FAILED, `HTTP ${res.status}`);
     result.retryableFailures += 1;
     result.lastError = `HTTP ${res.status}`;
+    if (res.status === 503) {
+      result.halt = BackfillHalt.SERVER_BUSY;
+      return false;
+    }
     return true;
   };
 

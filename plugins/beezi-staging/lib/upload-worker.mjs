@@ -174,6 +174,7 @@ export async function runUploadWorker(deps = {}) {
   let retryAfterAt = null;
   // Once per run, across the re-acquire rounds below.
   let bindingTried = false;
+  let missedRetried = false;
   // Batches unless a fallback in an earlier run marked the server as one without the batch route.
   // Read once per run (re-acquire rounds keep it); BEEZI_NO_BATCH=1 is honored inside flushQueue.
   const batchUnsupportedUntil = Number(readUploadStatus().batchUnsupportedUntil);
@@ -184,6 +185,7 @@ export async function runUploadWorker(deps = {}) {
     let heartbeat = null;
     let lastPassStart = null;
     let roundOutcome = null;
+    let accountMissed = false;
     try {
       writeUploadStatus({ state: 'running', pid: process.pid, startedAt: now() });
       const held = lock;
@@ -225,6 +227,8 @@ export async function runUploadWorker(deps = {}) {
         if (sessions.length > 0 || !(refreshSeen || timeoutSeen) || resolves >= AUTH_RESOLVES) break;
         await sleep(refreshSeen ? AUTH_RETRY_MS : STORAGE_RETRY_MS);
       }
+
+      accountMissed = sessions.length > 0 && (refreshSeen || timeoutSeen);
 
       if (sessions.length === 0) {
         roundOutcome = refreshSeen ? 'auth-busy' : 'no-accounts';
@@ -300,11 +304,15 @@ export async function runUploadWorker(deps = {}) {
     }
     outcome = roundOutcome;
 
+    // Another account's sign-in read timed out: its files are older than this run, so no later hook would start one
+    // for them. Retried once, with the lock free meanwhile so /beezi:sync can run.
+    if (accountMissed && !missedRetried && outcome !== 'deadline' && outcome !== 'lock-lost' && postableFiles().length > 0) {
+      missedRetried = true;
+      await sleep(STORAGE_RETRY_MS);
     // A hook that enqueued between the last re-scan and the release saw the lock held and did not
     // spawn; its file is older than lastRunAt, so the gate would skip it too. Pick it up here.
     // The cutoff is the last pass's start, the same one that re-scan used.
-    if (outcome !== 'empty' || lastPassStart == null) break;
-    if (postableFiles(lastPassStart).length === 0) break;
+    } else if (outcome !== 'empty' || lastPassStart == null || postableFiles(lastPassStart).length === 0) break;
     if (now() + mods.postBudgetMs > deadline) break;
     const next = acquireLock(UPLOAD_LOCK);
     if (next == null) break;

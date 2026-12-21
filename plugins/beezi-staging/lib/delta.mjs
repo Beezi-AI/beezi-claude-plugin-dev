@@ -259,7 +259,9 @@ export function computeDelta(transcriptPath, fromLine, resolvers = {}) {
     if (ms != null) {
       run.timestamps.push(ms);
       // The sleep before a wake runs from the last timing anchor, over bookkeeping stamped at fire time.
-      if (isWakeLine(line) && lastAnchorMs != null) run.cuts.push([lastAnchorMs, ms]);
+      // A window that opens mid-sleep holds no anchor yet, so its first stamp is where the sleep resumes.
+      const sleptFrom = lastAnchorMs == null && fromLine > 0 ? run.timestamps[0] : lastAnchorMs;
+      if (isWakeLine(line) && sleptFrom != null && sleptFrom < ms) run.cuts.push([sleptFrom, ms]);
       if (isTimingAnchor(line)) {
         run.anchors.push(ms);
         lastAnchorMs = ms;

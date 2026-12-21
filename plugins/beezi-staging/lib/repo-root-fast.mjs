@@ -33,11 +33,14 @@ export function exists(lstatSync, p) {
   }
 }
 
-// True when realpath left the path exactly as path.resolve spells it; win32 compares with slashes normalised, never case.
+// One spelling per win32 path: slashes and the drive letter's case only, since a folder can be case-sensitive.
+const win32Spelling = (p) => p.replace(/\//g, '\\').replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+
+// True when realpath left the path exactly as path.resolve spells it; win32 compares its win32Spelling.
 function sameLogicalPath(real, dir, platform) {
   const logical = path.resolve(dir);
   if (platform !== 'win32') return real === logical;
-  return real.replace(/\//g, '\\') === logical.replace(/\//g, '\\');
+  return win32Spelling(real) === win32Spelling(logical);
 }
 
 // Nearest level at or above realpath(dir) holding a `.git` entry, or null wherever git's own walk could differ.

@@ -11,6 +11,7 @@ import {
   saveRepoMap,
   upsertRootIfChanged,
   rootKey,
+  normPath,
   pruneRepoMap,
   originFromGitConfig,
 } from './repo-map.mjs';
@@ -140,9 +141,16 @@ export function discoverRepos(cwd, gitImpl, map, deps = {}) {
   const cache = new Map();
   const recordRoot = (root) => {
     if (!root) return;
+    const configured = originFromGitConfig(root);
     let origin = resolveOriginRemote(gitImpl, root);
-    if (origin == null) origin = originFromGitConfig(root);
+    if (origin == null) origin = configured;
     if (upsertRootIfChanged(map, root, origin)) dirty = true;
+    // git can answer with another address than the config names (insteadOf); kept so isKnown does not ask again.
+    const entry = map.roots[normPath(root)];
+    if (entry != null && configured != null && configured !== origin && entry.configOrigin !== configured) {
+      entry.configOrigin = configured;
+      dirty = true;
+    }
   };
 
   const launchRoot = resolveRepoRoot(gitImpl, cwd, cache, map);
@@ -151,14 +159,15 @@ export function discoverRepos(cwd, gitImpl, map, deps = {}) {
   } else {
     let entries;
     try { entries = fsImpl.readdirSync(cwd, { withFileTypes: true }); } catch { entries = []; }
-    // Exact roots only (key → stored origin): a child nested in (or linked into) a mapped repo is still a repo of its own.
+    // Exact roots only (key → stored entry): a child nested in (or linked into) a mapped repo is still a repo of its own.
     const roots = map.roots == null ? {} : map.roots;
-    const known = new Map(Object.keys(roots).map((k) => [rootKey(k), roots[k] == null ? null : roots[k].origin]));
-    // Known, unless it was stored without an origin and its config names one now.
+    const known = new Map(Object.keys(roots).map((k) => [rootKey(k), roots[k] == null ? {} : roots[k]]));
+    // Known, unless its config now names an origin other than the stored one.
     const isKnown = (dir) => {
-      const key = rootKey(dir);
-      if (!known.has(key)) return false;
-      return known.get(key) != null || originFromGitConfig(dir) == null;
+      const entry = known.get(rootKey(dir));
+      if (entry == null) return false;
+      const configured = originFromGitConfig(dir);
+      return configured == null || configured === entry.origin || configured === entry.configOrigin;
     };
     const realpath = fsImpl.realpathSync == null ? fs.realpathSync.native : (fsImpl.realpathSync.native || fsImpl.realpathSync);
     for (const entry of entries) {
@@ -167,12 +176,12 @@ export function discoverRepos(cwd, gitImpl, map, deps = {}) {
       try {
         if (!fsImpl.existsSync(path.join(child, '.git'))) continue;
       } catch { continue; }
+      if (now() - start >= DISCOVER_BUDGET_MS) break;
       if (isKnown(child)) continue;
       // git stores the real path; a link or a win32 8.3 short name spells the same child differently.
       let real = null;
       try { real = realpath(child); } catch { /* unreadable: resolve it through git below */ }
       if (real != null && isKnown(real)) continue;
-      if (now() - start >= DISCOVER_BUDGET_MS) break;
       const childRoot = resolveRepoRoot(gitImpl, child, cache, map);
       recordRoot(childRoot == null ? child : childRoot);
     }

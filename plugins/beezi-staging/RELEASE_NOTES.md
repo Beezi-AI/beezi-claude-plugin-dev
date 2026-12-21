@@ -1,5 +1,19 @@
 # Beezi plugin release notes
 
+## 0.48.2 (2026-12-21) — Fixes from release testing
+
+### Fixed
+- **Waiting for your plan approval shows as waiting** — the time between Claude showing a plan and your answer was missing from the session timeline. Work after you approve a plan now shows as working, not planning.
+- **`/plan` counts as planning** — planning started with Claude Code's `/plan` command now shows as planning on the timeline.
+- **`/beezi:sync` stops early when Beezi is busy** — when the server answers that it is overloaded (HTTP 503), the upload stops, keeps what already arrived, and asks you to run it again in a few minutes.
+- **`/beezi:sync` finishes a session that broke off part way** — the next sync now offers the missing subagent reports; before, it could say there was nothing new to upload. The summary also counts only the reports that did not arrive, not every report of the session.
+- **Some subagent usage no longer counts twice after a sync** — when a subagent changed branch part way, its live reports and the ones `/beezi:sync` sends could overlap, and one message was counted twice. This applies to new reports; amounts already counted twice stay as they are.
+- **Loop sleep left out in one more case** — when Beezi saved its progress while a `/loop` was asleep, up to 5 minutes of that sleep could still count as work.
+- **Claude Desktop's new data folder on Windows** — Beezi now also looks for Cowork sessions in the folder that newer Claude Desktop versions use.
+- **A changed repository address is noticed** — a repository in a folder of many repositories kept its old address in Beezi's saved list after its remote changed.
+- **Two accounts, one slow sign-in read** — when reading one account's sign-in timed out, its reports could wait until you worked again. The background upload now retries it in the same run.
+- **Faster turn ends on a lower-case `c:` path** — the quicker repository lookup was skipped when the folder's drive letter was lower case.
+
 ## 0.48.1 (2026-12-21) — Loop wake-ups are not work
 
 ### Fixed

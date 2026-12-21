@@ -54,6 +54,9 @@ export function discoverCoworkRoots(options = {}) {
     if (env.LOCALAPPDATA) {
       const packages = path.join(env.LOCALAPPDATA, 'Packages');
       try { for (const name of fs.readdirSync(packages)) if (/^Claude_[a-z0-9]+$/i.test(name)) roots.push(path.join(packages, name, 'LocalCache', 'Roaming', 'Claude')); } catch (_) { /* App may not be installed. */ }
+      // Newer Desktop versions keep their data here instead.
+      const claudeData = path.join(env.LOCALAPPDATA, 'Claude-Data');
+      try { for (const name of fs.readdirSync(claudeData)) if (/^claude_[a-z0-9]+$/i.test(name)) roots.push(path.join(claudeData, name)); } catch (_) { /* Older Desktop version. */ }
     }
   }
   return roots;
